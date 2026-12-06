@@ -8,6 +8,13 @@ const parser = new XMLParser({
   parseTagValue: false, parseAttributeValue: false,
 });
 const USER_AGENT = 'NovaNewsBot/2.0';
+const DEFAULT_RSS_FEEDS = [
+  { id: 'nodejs-blog', url: 'https://nodejs.org/en/feed/blog.xml', category: 'tech' },
+  { id: 'go-blog', url: 'https://go.dev/blog/feed.atom', category: 'tech' },
+  { id: 'kubernetes-releases', url: 'https://github.com/kubernetes/kubernetes/releases.atom', category: 'tech', titlePrefix: 'Kubernetes ' },
+  { id: 'rust-releases', url: 'https://github.com/rust-lang/rust/releases.atom', category: 'tech' },
+  { id: 'docker-compose-releases', url: 'https://github.com/docker/compose/releases.atom', category: 'tech', titlePrefix: 'Docker Compose ' },
+];
 const array = value => value == null ? [] : Array.isArray(value) ? value : [value];
 const text = value => typeof value === 'string' ? value : value?.['#text'];
 const xmlUrl = value => typeof value === 'string' ? value.replace(/&amp;/gi, '&') : undefined;
@@ -38,20 +45,23 @@ async function download(input, hosts, options = {}, fetcher = fetch) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-function parseFeed(xml, settings = {}) {
+function parseFeed(xml, { titlePrefix = '', ...settings } = {}) {
   if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw new Error('Unsupported feed declaration');
   const doc = parser.parse(xml);
   const channel = doc.rss?.channel || doc.feed;
   if (!channel) throw new Error('Unsupported feed format');
-  return array(channel.item ?? channel.entry).slice(0, 80).map(entry => ({
-    title: text(entry.title),
-    url: xmlUrl(text(entry.link) || array(entry.link).find(link => !link['@_rel'] || link['@_rel'] === 'alternate')?.['@_href']),
-    source: text(entry.source) || text(channel.title),
-    excerpt: text(entry.description ?? entry.summary),
-    imageUrl: array(entry['media:thumbnail'] ?? entry['media:content'])[0]?.['@_url'],
-    publishedAt: entry.pubDate ?? entry.published ?? entry.updated,
-    ...settings,
-  }));
+  return array(channel.item ?? channel.entry).slice(0, 80).map(entry => {
+    const title = text(entry.title);
+    return {
+      title: title ? titlePrefix + title : title,
+      url: xmlUrl(text(entry.link) || array(entry.link).find(link => !link['@_rel'] || link['@_rel'] === 'alternate')?.['@_href']),
+      source: text(entry.source) || text(channel.title),
+      excerpt: text(entry.description ?? entry.summary),
+      imageUrl: array(entry['media:thumbnail'] ?? entry['media:content'])[0]?.['@_url'],
+      publishedAt: entry.pubDate ?? entry.published ?? entry.updated,
+      ...settings,
+    };
+  });
 }
 
 function publisherMetadata(html) {
@@ -135,6 +145,57 @@ function duckDuckGo(query, fetcher) {
         publishedAt: typeof item.date === 'number' ? item.date * 1000 : item.date, imageUrl: item.image,
         category: 'nigeria', country: 'NG',
       }));
+    },
+  };
+}
+
+const CURRENT_BENCH_PUBLISHERS = new Map([
+  ['punchng.com', { source: 'Punch Nigeria', country: 'NG' }],
+  ['premiumtimesng.com', { source: 'Premium Times', country: 'NG' }],
+  ['leadership.ng', { source: 'Leadership', country: 'NG' }],
+  ['dailypost.ng', { source: 'Daily Post Nigeria', country: 'NG' }],
+  ['bbc.co.uk', { source: 'BBC News' }],
+  ['bbc.com', { source: 'BBC News' }],
+  ['aljazeera.com', { source: 'Al Jazeera' }],
+  ['dw.com', { source: 'DW' }],
+]);
+
+function currentBench(fetcher) {
+  const host = 'raw.githubusercontent.com';
+  const url = `https://${host}/Adura2410/Current-bench-/main/data/news.json`;
+  return {
+    id: 'current-bench',
+    async collect() {
+      const body = await download(url, [host], {}, fetcher);
+      let snapshot;
+      try {
+        snapshot = JSON.parse(body);
+      } catch {
+        throw new Error('Current Bench returned invalid JSON');
+      }
+      if (!Array.isArray(snapshot?.articles)) throw new Error('Current Bench returned an invalid article list');
+
+      const now = Date.now();
+      const generatedAt = Date.parse(snapshot.generated_at);
+      if (!Number.isFinite(generatedAt) || generatedAt < now - 2 * 86_400_000 || generatedAt > now + 3_600_000) {
+        throw new Error('Current Bench has no recent snapshot');
+      }
+
+      const articles = [];
+      for (const item of snapshot.articles) {
+        const category = item?.category === 'Nigeria' ? 'nigeria' : item?.category === 'World' ? 'world' : null;
+        if (!category) continue;
+        const hostname = webUrl(item.url)?.hostname.replace(/^www\./, '');
+        const publisher = CURRENT_BENCH_PUBLISHERS.get(hostname);
+        if (!publisher || (category === 'nigeria' && publisher.country !== 'NG')) continue;
+        const publishedAt = Date.parse(item.published);
+        if (!Number.isFinite(publishedAt) || publishedAt < now - 7 * 86_400_000 || publishedAt > now + 3_600_000) continue;
+        articles.push({
+          title: item.title, url: item.url, publishedAt: item.published, category, ...publisher,
+        });
+      }
+      if (!articles.length) throw new Error('Current Bench returned no recent Nigeria or world headlines from supported publishers');
+      return articles;
     },
   };
 }
@@ -243,6 +304,14 @@ function configuredProviders(env = process.env) {
   if (env.NEWSDATA_API_KEY?.trim()) {
     providers.push(newsData(env.NEWSDATA_API_KEY.trim(), env.NEWSDATA_COUNTRY || 'ng'));
   }
+  if (env.NEWS_CURRENT_BENCH_ENABLED !== 'false') providers.push(currentBench());
+  const feeds = env.NEWS_RSS_FEEDS_JSON
+    ? JSON.parse(env.NEWS_RSS_FEEDS_JSON)
+    : DEFAULT_RSS_FEEDS;
+  for (const { id, url, category, country, state, titlePrefix } of feeds) {
+    if (!/^[a-z\d-]{1,40}$/.test(id)) throw new Error('Invalid RSS provider ID');
+    providers.push(rss('rss-' + id, url, { category, country, state, titlePrefix }));
+  }
   if (env.DEV3TOOLS_NEWS_ENABLED !== 'false') {
     const country = (env.DEV3TOOLS_NEWS_COUNTRY || 'us').trim().toLowerCase();
     const categories = [...new Set((env.DEV3TOOLS_NEWS_CATEGORIES || 'general').split(',')
@@ -270,13 +339,6 @@ function configuredProviders(env = process.env) {
     }
   }
   if (env.NEWS_DDG_ENABLED !== 'false') providers.push(duckDuckGo(query));
-  const feeds = env.NEWS_RSS_FEEDS_JSON
-    ? JSON.parse(env.NEWS_RSS_FEEDS_JSON)
-    : [];
-  for (const { id, url, category, country, state } of feeds) {
-    if (!/^[a-z\d-]{1,40}$/.test(id)) throw new Error('Invalid RSS provider ID');
-    providers.push(rss('rss-' + id, url, { category, country, state }));
-  }
   if (env.OXYLABS_USERNAME && env.OXYLABS_PASSWORD) {
     providers.push(oxylabs(env.OXYLABS_USERNAME, env.OXYLABS_PASSWORD, query));
   }
@@ -284,4 +346,4 @@ function configuredProviders(env = process.env) {
   return providers;
 }
 
-module.exports = { configuredProviders, createExtractor, dev3ToolsNews, download, duckDuckGo, newsData, oxylabs, parseFeed, publisherMetadata, robotsAllow, rss };
+module.exports = { configuredProviders, createExtractor, currentBench, dev3ToolsNews, download, duckDuckGo, newsData, oxylabs, parseFeed, publisherMetadata, robotsAllow, rss };

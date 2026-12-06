@@ -5,7 +5,7 @@ const test = require('node:test');
 const { collectAll, selectStory } = require('../news/collector');
 const { canonicalUrl, normalize, terms } = require('../news/model');
 const { answerQuestion, extractTakeaways, summarizeArticle } = require('../news/intelligence');
-const { configuredProviders, createExtractor, dev3ToolsNews, download, parseFeed, publisherMetadata, robotsAllow, duckDuckGo, newsData, oxylabs } = require('../news/providers');
+const { configuredProviders, createExtractor, currentBench, dev3ToolsNews, download, parseFeed, publisherMetadata, robotsAllow, duckDuckGo, newsData, oxylabs } = require('../news/providers');
 
 const now = new Date('2026-06-08T12:00:00Z');
 const raw = {
@@ -49,6 +49,26 @@ test('RSS extraction retains attribution and safely normalizes publisher metadat
   assert.deepEqual(publisherMetadata('<meta content="A &amp; B" property="og:description"><meta property="og:image" content="https://publisher.org/a.png">'),
     { excerpt: 'A & B', imageUrl: 'https://publisher.org/a.png' });
   assert.throws(() => parseFeed('<!DOCTYPE rss><rss/>'), /Unsupported/);
+});
+
+test('official publisher feeds work without credentials and an explicit RSS list replaces them', () => {
+  const publicFeeds = configuredProviders({ NEWS_GOOGLE_ENABLED: 'false', NEWS_DDG_ENABLED: 'false' })
+    .filter(provider => provider.id.startsWith('rss-'));
+  assert(publicFeeds.some(provider => provider.id === 'rss-nodejs-blog'));
+  assert(publicFeeds.some(provider => provider.id === 'rss-go-blog'));
+  const replaced = configuredProviders({
+    NEWS_GOOGLE_ENABLED: 'false', NEWS_DDG_ENABLED: 'false', DEV3TOOLS_NEWS_ENABLED: 'false',
+    NEWS_RSS_FEEDS_JSON: '[]', NEWS_CURRENT_BENCH_ENABLED: 'false',
+  });
+  assert.deepEqual(replaced, []);
+  const [release] = parseFeed(`<feed><title>Example project</title><entry>
+    <title>v1.2.3</title><link rel="alternate" href="https://publisher.org/release"/>
+    <published>${raw.publishedAt}</published>
+  </entry></feed>`, { category: 'tech', titlePrefix: 'Project ' });
+  assert.equal(release.title, 'Project v1.2.3');
+  assert.equal(release.category, 'tech');
+  assert.equal(release.source, 'Example project');
+  assert.equal(release.publishedAt, raw.publishedAt);
 });
 
 test('publisher extraction obeys robots and rejects redirects and unlisted hosts', async () => {
@@ -161,6 +181,29 @@ test('dev3tools/NewsAPI flags stale feeds unless archive imports are explicitly 
       .filter(provider => provider.id.startsWith('dev3tools')).map(provider => provider.id),
     ['dev3tools-newsapi-gb-general', 'dev3tools-newsapi-gb-science'],
   );
+});
+
+test('public discovery snapshot imports only fresh direct headlines and preserves original attribution', async () => {
+  const published = new Date(Date.now() - 60_000).toISOString();
+  const nigeria = { title: raw.title, url: 'https://punchng.com/nigeria-story/', published, category: 'Nigeria', summary: 'Do not import copied excerpts.' };
+  const world = { title: 'World story', url: 'https://www.bbc.co.uk/news/articles/story', published, category: 'World' };
+  const snapshot = {
+    generated_at: published,
+    articles: [nigeria, world, { ...world, url: 'https://news.google.com/rss/articles/token' },
+      { ...world, published: '2020-01-01T00:00:00Z' }, { ...nigeria, category: 'Politics' }],
+  };
+  const provider = currentBench(async url => {
+    assert.equal(url.href, 'https://raw.githubusercontent.com/Adura2410/Current-bench-/main/data/news.json');
+    return Response.json(snapshot);
+  });
+  assert.deepEqual(await provider.collect(), [
+    { title: nigeria.title, url: nigeria.url, publishedAt: published, category: 'nigeria', source: 'Punch Nigeria', country: 'NG' },
+    { title: world.title, url: world.url, publishedAt: published, category: 'world', source: 'BBC News' },
+  ]);
+  const stale = currentBench(async () => Response.json({ ...snapshot, generated_at: '2020-01-01T00:00:00Z' }));
+  await assert.rejects(stale.collect(), /no recent snapshot/);
+  assert(configuredProviders({}).some(provider => provider.id === 'current-bench'));
+  assert(!configuredProviders({ NEWS_CURRENT_BENCH_ENABLED: 'false' }).some(provider => provider.id === 'current-bench'));
 });
 
 test('provider failure retries and preserves independently collected articles', async () => {

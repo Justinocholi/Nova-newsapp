@@ -1,0 +1,37 @@
+name: Production news check
+
+on:
+  deployment_status:
+
+permissions: {}
+
+jobs:
+  public-news:
+    if: github.event.deployment_status.state == 'success' && github.event.deployment.environment == 'Production'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify Nigeria and World news on Vercel
+        run: |
+          python3 - <<'PY'
+          import json
+          import time
+          from urllib.request import urlopen
+
+          origin = 'https://nova-newsapp-gamma.vercel.app'
+          for attempt in range(6):
+              try:
+                  for category in ('nigeria', 'world'):
+                      with urlopen(f'{origin}/api/news/feed?category={category}&limit=50', timeout=15) as response:
+                          articles = json.load(response)['articles']
+                      publishers = {article['source'] for article in articles if article['source_url'].startswith('https://')}
+                      if len(publishers) < 2:
+                          raise ValueError(f'{category} returned fewer than two publishers')
+                      print(f'{category}: {len(articles)} headlines from {len(publishers)} publishers')
+                  break
+              except (OSError, ValueError, KeyError) as error:
+                  print(f'Attempt {attempt + 1}: {error}', flush=True)
+                  if attempt == 5:
+                      raise
+                  time.sleep(10)
+          PY

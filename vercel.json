@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "installCommand": "npm ci && npm --prefix nova-news-api ci --omit=dev",
+  "rewrites": [
+    { "source": "/api/news/:resource(feed|topics|status)", "destination": "/api/public-news?resource=:resource" },
+    { "source": "/api/articles/:slug", "destination": "/api/public-news?resource=article&slug=:slug" },
+    { "source": "/((?!api(?:/|$)|assets(?:/|$)).*)", "destination": "/index.html" }
+  ]
+}

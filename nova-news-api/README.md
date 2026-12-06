@@ -16,7 +16,8 @@ Express serves discovery, story timelines, account data and optional intelligenc
 | `NEWSDATA_API_KEY`, `NEWSDATA_COUNTRY` | NewsData.io API key and two-letter country filter. Defaults to `ng` (Nigeria). Register the key to enable the adapter. |
 | `DEV3TOOLS_NEWS_ENABLED`, `DEV3TOOLS_NEWS_COUNTRY`, `DEV3TOOLS_NEWS_CATEGORIES`, `DEV3TOOLS_NEWS_INCLUDE_ARCHIVE` | Public dev3tools/NewsAPI snapshot configuration. Defaults to US general headlines with a seven-day freshness window. |
 | `NEWS_DISCOVERY_QUERY` | Query for Nigeria headlines and the DuckDuckGo and Oxylabs adapters. Defaults to “Nigeria current affairs”. |
-| `NEWS_RSS_FEEDS_JSON` | Optional JSON list of feed objects with `id`, `url`, `category`, and optional `country` or `state`. Add feeds you are authorized to use. Direct RSS feeds are opt-in. |
+| `NEWS_CURRENT_BENCH_ENABLED` | Keyless Nigeria and World headlines from the public Current Bench snapshot. Set to `false` to disable it. |
+| `NEWS_RSS_FEEDS_JSON` | Optional JSON list of feed objects with `id`, `url`, `category`, and optional `country` or `state`. Overrides the built-in feeds when set. Use `[]` to disable direct RSS entirely. |
 | `NEWS_EXTRACT_HOSTS` | Comma-separated exact publisher domains you have permission to access for metadata enrichment. Disabled by default. |
 | `NEWS_REFRESH_MINUTES` | Worker interval. Default 10, minimum 2. |
 | `NEWS_BREAKING_MIN_SOURCES` | Number of distinct credited publishers needed for a breaking story within six hours. Default 2, range 2–10. |
@@ -37,6 +38,12 @@ Keep the key in the worker’s secret configuration and allow HTTPS egress to `n
 The worker reads the repository's published JSON snapshots from `raw.githubusercontent.com` without an API key. The default feed is `us` / `general`. Supported country codes are `au`, `fr`, `gb`, `in`, `ru`, and `us`. Set `DEV3TOOLS_NEWS_CATEGORIES` to a comma-separated list of `general`, `business`, `entertainment`, `health`, `science`, `sports`, and `technology` as needed. Nigeria coverage is available through NewsData.io.
 
 The published snapshots checked during integration date to 2022. By default, the worker rejects snapshots with no articles published within the last seven days and reports the condition in its logs. Use `DEV3TOOLS_NEWS_INCLUDE_ARCHIVE=true` to import historical articles with their original dates, or `DEV3TOOLS_NEWS_ENABLED=false` to disable the provider. [dev3tools/NewsAPI](https://github.com/dev3tools/NewsAPI)
+
+### Public RSS and Atom feeds
+
+The worker includes keyless technology coverage from the Node.js and Go blogs and the Kubernetes, Rust, and Docker Compose release feeds. The feeds use HTTPS on `nodejs.org`, `go.dev`, and `github.com`. Original publication dates and publisher links appear in the Technology and Latest views. Nova also reads the public Current Bench discovery snapshot for Nigeria and World headlines. It keeps the original publisher, headline, publication date, and direct article link, and rejects stale snapshots. [Current Bench](https://github.com/Adura2410/Current-bench-)
+
+Set `NEWS_RSS_FEEDS_JSON` to replace the built-in list. Include any built-in feeds you want to keep in your replacement list. Optional `titlePrefix` can identify a project whose feed uses bare version numbers as titles.
 
 Example feed configuration:
 

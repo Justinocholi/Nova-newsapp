@@ -28,7 +28,7 @@ npm run dev -- --host 0.0.0.0 --port 8080 --strictPort
 npm --prefix nova-news-api run news:worker
 ```
 
-Vite forwards `/api` and `/sitemap.xml` to the local API. Set `NOVA_API_TARGET` to change the development proxy target. `VITE_API_URL` can override the browser API base when necessary. A one-off collection is available with `npm --prefix nova-news-api run news:collect`. It exits nonzero when no provider produces usable articles.
+Vite forwards `/api` and `/sitemap.xml` to the local API. Set `NOVA_API_TARGET` to change the development proxy target. `VITE_API_URL` can override the browser API base when necessary. The worker includes public Nigeria, World, and Technology feeds that require no API key. A one-off collection is available with `npm --prefix nova-news-api run news:collect`. It exits nonzero when no provider produces usable articles.
 
 The existing `npm run seed` script is available for legacy API development. It creates a default admin and artificial articles. Skip it on shared or production databases. The public newsroom requires publisher attribution and a source URL, so those seed articles stay out of discovery.
 
@@ -41,6 +41,12 @@ The existing `npm run seed` script is available for legacy API development. It c
 5. Configure hosting egress for the providers you enable and the external cover images you want to load. Start with the free discovery adapters and any publisher RSS feeds you are authorized to use. Optional integrations can be enabled individually.
 
 The backend Dockerfile can build and run the API image. If the build environment intercepts TLS with a trusted private CA, pass that CA using `docker build --secret id=proxy_ca,src=/path/to/ca.pem -t nova-news-api nova-news-api`. Mount or include the built frontend if that image serves the app. Compose can supply a local PostgreSQL 16 server. The existing Compose Redis service is unnecessary for Nova News 2.0. The public feed uses persisted results and short cache headers with stale revalidation. Configure an HTTP cache or CDN to honor them if your deployment requires shared caching. Authenticated endpoints and intelligence requests should not be cached publicly.
+
+### Vercel public newsroom
+
+The root Vercel deployment includes a same-origin public news function. It reads current headlines from the keyless Nigeria, World, and Technology providers and supports browsing, search, and article links without a database. Vercel installs the backend's production dependencies for the shared providers. For a separate Express deployment, set `VITE_API_URL` to its reachable HTTPS API base including `/api`. Account features and analytics require that backend.
+
+After a Vercel deployment, verify that `/api/news/feed?category=nigeria` and `/api/news/feed?category=world` return JSON with attributed articles. The public preview uses its own provider cache and does not read the development database.
 
 ## Supabase and user data
 
