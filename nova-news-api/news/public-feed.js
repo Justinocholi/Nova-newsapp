@@ -8,10 +8,9 @@ const STATES = ['national', 'lagos', 'abuja', 'kano', 'rivers'];
 const DAY = 86_400_000;
 const CACHE_TIME = 5 * 60_000;
 
-async function loadPublicNews() {
-  const providers = configuredProviders({
-    NEWS_GOOGLE_ENABLED: 'false', NEWS_DDG_ENABLED: 'false', DEV3TOOLS_NEWS_ENABLED: 'false',
-  });
+async function loadPublicNews(providers = configuredProviders({
+  NEWS_GOOGLE_ENABLED: 'false', NEWS_DDG_ENABLED: 'false', DEV3TOOLS_NEWS_ENABLED: 'false',
+})) {
   const now = new Date();
   const results = await Promise.allSettled(providers.map(provider => provider.collect()));
   const articles = new Map();
@@ -21,13 +20,17 @@ async function loadPublicNews() {
     let healthy = false;
     for (const raw of rows) {
       const article = normalize(raw, provider, now);
-      if (!article || article.publishedAt.getTime() < now.getTime() - 7 * DAY) continue;
+      if (!article || article.publishedAt.getTime() < now.getTime() - 14 * DAY) continue;
       healthy = true;
-      if (articles.has(article.canonicalSourceUrl)) continue;
+      const existing = articles.get(article.canonicalSourceUrl);
+      if (existing) {
+        existing.categories = [...new Set([...existing.categories, ...article.newsCategories])];
+        continue;
+      }
       articles.set(article.canonicalSourceUrl, {
         id: article.slug, slug: article.slug, title: article.title, excerpt: article.excerpt,
         image_url: article.imageUrl, source: article.source, source_url: article.sourceUrl,
-        category: article.category, state: article.state, country: article.country,
+        category: article.category, categories: article.newsCategories, state: article.state, country: article.country,
         published_at: article.publishedAt.toISOString(), topics: article.topics,
       });
     }
@@ -55,7 +58,7 @@ function feedPage(articles, query) {
   if (['breaking', 'editors'].includes(mode)) return { articles: [], nextPage: null };
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const results = articles.filter(article =>
-    (!category || article.category === category) &&
+    (!category || article.category === category || article.categories?.includes(category)) &&
     (!state || article.state === state) &&
     (!country || article.country === country) &&
     (!source || article.source.toLowerCase() === source.toLowerCase()) &&

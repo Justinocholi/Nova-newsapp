@@ -28,11 +28,11 @@ async function storeArticle(article) {
     if (existing) {
       await client.query(
         `UPDATE articles SET
-          news_categories = CASE WHEN $2 = ANY(news_categories) THEN news_categories ELSE array_append(news_categories, $2) END,
+          news_categories = ARRAY(SELECT DISTINCT unnest(news_categories || $2::text[])),
           state = CASE WHEN state = 'national' THEN $3 ELSE state END,
           country = coalesce(country, $4::char(2))
-        WHERE id = $1 AND (NOT ($2 = ANY(news_categories)) OR (state = 'national' AND $3 <> 'national') OR (country IS NULL AND $4::char(2) IS NOT NULL))`,
-        [existing.id, article.category, article.state, article.country]
+        WHERE id = $1 AND (NOT (news_categories @> $2::text[]) OR (state = 'national' AND $3 <> 'national') OR (country IS NULL AND $4::char(2) IS NOT NULL))`,
+        [existing.id, article.newsCategories, article.state, article.country]
       );
       return;
     }
@@ -57,11 +57,11 @@ async function storeArticle(article) {
       INSERT INTO articles (
         title, slug, content, excerpt, image_url, source, source_url, canonical_source_url,
         category, provider, country, story_id, topics, published_at, news_categories, state
-      ) VALUES ($1, $2, '', $3, $12, $4, $5, $14, $6, $7, $8, $9, $10, $11, ARRAY[$6::varchar]::text[], $13)
+      ) VALUES ($1, $2, '', $3, $12, $4, $5, $14, $6, $7, $8, $9, $10, $11, $15, $13)
     `, [
       article.title, article.slug, article.excerpt, article.source, article.sourceUrl,
       article.category, article.provider, article.country, story.id, article.topics,
-      article.publishedAt, article.imageUrl, article.state, article.canonicalSourceUrl,
+      article.publishedAt, article.imageUrl, article.state, article.canonicalSourceUrl, article.newsCategories,
     ]);
     await client.query(`
       UPDATE news_stories SET first_published_at = least(first_published_at, $2),

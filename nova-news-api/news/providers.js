@@ -15,6 +15,22 @@ const DEFAULT_RSS_FEEDS = [
   { id: 'rust-releases', url: 'https://github.com/rust-lang/rust/releases.atom', category: 'tech' },
   { id: 'docker-compose-releases', url: 'https://github.com/docker/compose/releases.atom', category: 'tech', titlePrefix: 'Docker Compose ' },
 ];
+const CATEGORY_RSS_FEEDS = [
+  ...Object.entries({
+    africa: 'world/africa', politics: 'politics', business: 'business', science: 'science_and_environment',
+    health: 'health', entertainment: 'entertainment_and_arts', education: 'education',
+  }).map(([category, path]) => ({
+    id: 'bbc-' + category, url: 'https://feeds.bbci.co.uk/news/' + path + '/rss.xml', category, source: 'BBC News',
+  })),
+  { id: 'bbc-sports', url: 'https://feeds.bbci.co.uk/sport/rss.xml', category: 'sports', source: 'BBC Sport' },
+  { id: 'guardian-africa', url: 'https://www.theguardian.com/world/africa/rss', category: 'africa', source: 'The Guardian' },
+  { id: 'guardian-education', url: 'https://www.theguardian.com/education/rss', category: 'education', source: 'The Guardian' },
+  { id: 'guardian-science', url: 'https://www.theguardian.com/science/rss', category: 'science', source: 'The Guardian' },
+  { id: 'guardian-health', url: 'https://www.theguardian.com/society/health/rss', category: 'health', source: 'The Guardian' },
+  { id: 'guardian-sport', url: 'https://www.theguardian.com/sport/rss', category: 'sports', source: 'The Guardian' },
+  { id: 'un-peace-security', url: 'https://news.un.org/feed/subscribe/en/news/topic/peace-and-security/feed/rss.xml', category: 'security', source: 'UN News' },
+  { id: 'guardian-war-crimes', url: 'https://www.theguardian.com/world/war-crimes/rss', category: 'security', source: 'The Guardian' },
+].map(feed => ({ ...feed, metadataOnly: true }));
 const array = value => value == null ? [] : Array.isArray(value) ? value : [value];
 const text = value => typeof value === 'string' ? value : value?.['#text'];
 const xmlUrl = value => typeof value === 'string' ? value.replace(/&amp;/gi, '&') : undefined;
@@ -45,7 +61,7 @@ async function download(input, hosts, options = {}, fetcher = fetch) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-function parseFeed(xml, { titlePrefix = '', ...settings } = {}) {
+function parseFeed(xml, { titlePrefix = '', metadataOnly = false, ...settings } = {}) {
   if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw new Error('Unsupported feed declaration');
   const doc = parser.parse(xml);
   const channel = doc.rss?.channel || doc.feed;
@@ -56,8 +72,8 @@ function parseFeed(xml, { titlePrefix = '', ...settings } = {}) {
       title: title ? titlePrefix + title : title,
       url: xmlUrl(text(entry.link) || array(entry.link).find(link => !link['@_rel'] || link['@_rel'] === 'alternate')?.['@_href']),
       source: text(entry.source) || text(channel.title),
-      excerpt: text(entry.description ?? entry.summary),
-      imageUrl: array(entry['media:thumbnail'] ?? entry['media:content'])[0]?.['@_url'],
+      excerpt: metadataOnly ? undefined : text(entry.description ?? entry.summary),
+      imageUrl: metadataOnly ? undefined : array(entry['media:thumbnail'] ?? entry['media:content'])[0]?.['@_url'],
       publishedAt: entry.pubDate ?? entry.published ?? entry.updated,
       ...settings,
     };
@@ -158,7 +174,17 @@ const CURRENT_BENCH_PUBLISHERS = new Map([
   ['bbc.com', { source: 'BBC News' }],
   ['aljazeera.com', { source: 'Al Jazeera' }],
   ['dw.com', { source: 'DW' }],
+  ['theguardian.com', { source: 'The Guardian' }],
+  ['skysports.com', { source: 'Sky Sports' }],
 ]);
+
+function snapshotCategory(value) {
+  if (typeof value !== 'string') return undefined;
+  const label = value.toLowerCase();
+  if (label === 'football') return 'sports';
+  if (label === 'technology') return 'tech';
+  return CATEGORIES.includes(label) ? label : undefined;
+}
 
 function currentBench(fetcher) {
   const host = 'raw.githubusercontent.com';
@@ -183,7 +209,7 @@ function currentBench(fetcher) {
 
       const articles = [];
       for (const item of snapshot.articles) {
-        const category = item?.category === 'Nigeria' ? 'nigeria' : item?.category === 'World' ? 'world' : null;
+        const category = snapshotCategory(item?.category);
         if (!category) continue;
         const hostname = webUrl(item.url)?.hostname.replace(/^www\./, '');
         const publisher = CURRENT_BENCH_PUBLISHERS.get(hostname);
@@ -192,9 +218,10 @@ function currentBench(fetcher) {
         if (!Number.isFinite(publishedAt) || publishedAt < now - 7 * 86_400_000 || publishedAt > now + 3_600_000) continue;
         articles.push({
           title: item.title, url: item.url, publishedAt: item.published, category, ...publisher,
+          categories: array(item.categories).map(snapshotCategory).filter(Boolean),
         });
       }
-      if (!articles.length) throw new Error('Current Bench returned no recent Nigeria or world headlines from supported publishers');
+      if (!articles.length) throw new Error('Current Bench returned no recent headlines from supported publishers');
       return articles;
     },
   };
@@ -307,10 +334,10 @@ function configuredProviders(env = process.env) {
   if (env.NEWS_CURRENT_BENCH_ENABLED !== 'false') providers.push(currentBench());
   const feeds = env.NEWS_RSS_FEEDS_JSON
     ? JSON.parse(env.NEWS_RSS_FEEDS_JSON)
-    : DEFAULT_RSS_FEEDS;
-  for (const { id, url, category, country, state, titlePrefix } of feeds) {
+    : [...DEFAULT_RSS_FEEDS, ...CATEGORY_RSS_FEEDS];
+  for (const { id, url, category, country, state, titlePrefix, source, metadataOnly } of feeds) {
     if (!/^[a-z\d-]{1,40}$/.test(id)) throw new Error('Invalid RSS provider ID');
-    providers.push(rss('rss-' + id, url, { category, country, state, titlePrefix }));
+    providers.push(rss('rss-' + id, url, { category, country, state, titlePrefix, metadataOnly, ...(source ? { source } : {}) }));
   }
   if (env.DEV3TOOLS_NEWS_ENABLED !== 'false') {
     const country = (env.DEV3TOOLS_NEWS_COUNTRY || 'us').trim().toLowerCase();

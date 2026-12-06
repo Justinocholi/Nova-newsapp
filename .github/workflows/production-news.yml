@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Verify Nigeria and World news on Vercel
+      - name: Verify all twelve news categories on Vercel
         run: |
           python3 - <<'PY'
           import json
@@ -20,18 +20,23 @@ jobs:
 
           origin = 'https://nova-newsapp-gamma.vercel.app'
           for attempt in range(6):
-              try:
-                  for category in ('nigeria', 'world'):
+              missing = []
+              for category in ('nigeria', 'africa', 'world', 'politics', 'business', 'tech',
+                               'science', 'health', 'sports', 'entertainment', 'education', 'security'):
+                  try:
                       with urlopen(f'{origin}/api/news/feed?category={category}&limit=50', timeout=15) as response:
                           articles = json.load(response)['articles']
                       publishers = {article['source'] for article in articles if article['source_url'].startswith('https://')}
-                      if len(publishers) < 2:
-                          raise ValueError(f'{category} returned fewer than two publishers')
-                      print(f'{category}: {len(articles)} headlines from {len(publishers)} publishers')
+                      minimum = 2 if category in ('nigeria', 'world') else 1
+                      if len(publishers) < minimum:
+                          raise ValueError(f'returned fewer than {minimum} publishers')
+                      print(f'{category}: {len(articles)} headlines from {len(publishers)} publishers', flush=True)
+                  except (OSError, ValueError, KeyError) as error:
+                      print(f'{category}: {error}', flush=True)
+                      missing.append(category)
+              if not missing:
                   break
-              except (OSError, ValueError, KeyError) as error:
-                  print(f'Attempt {attempt + 1}: {error}', flush=True)
-                  if attempt == 5:
-                      raise
-                  time.sleep(10)
+              if attempt == 5:
+                  raise SystemExit('Missing coverage: ' + ', '.join(missing))
+              time.sleep(10)
           PY

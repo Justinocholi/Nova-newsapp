@@ -2,12 +2,12 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { createPublicNewsHandler } = require('../news/public-feed');
+const { createPublicNewsHandler, loadPublicNews } = require('../news/public-feed');
 
 const published_at = new Date().toISOString();
 const nigeria = {
   id: 'lagos', slug: 'lagos', title: 'Lagos rail update', source: 'Punch Nigeria',
-  source_url: 'https://punchng.com/rail-update/', category: 'nigeria', country: 'NG',
+  source_url: 'https://punchng.com/rail-update/', category: 'nigeria', categories: ['nigeria', 'politics'], country: 'NG',
   state: 'national', topics: ['lagos', 'rail'], excerpt: '', published_at,
 };
 const world = {
@@ -42,6 +42,7 @@ test('the public deployment serves attributed headlines, search, topics, and art
   assert.equal(feed.body.articles[0].source, 'Punch Nigeria');
   assert.match(feed.headers['Cache-Control'], /s-maxage=300/);
   assert.deepEqual(selected.body.articles, [world]);
+  assert.deepEqual((await invoke(handler, { resource: 'feed', category: 'politics' })).body.articles, [nigeria]);
   assert.deepEqual((await invoke(handler, { resource: 'topics' })).body.sources, ['BBC News', 'Punch Nigeria']);
   assert.equal((await invoke(handler, { resource: 'article', slug: 'lagos' })).body.article.source_url, nigeria.source_url);
   assert.equal((await invoke(handler, { resource: 'article', slug: 'nonexistent' })).statusCode, 404);
@@ -50,6 +51,24 @@ test('the public deployment serves attributed headlines, search, topics, and art
   assert.equal((await invoke(handler, { resource: 'feed' }, 'POST')).statusCode, 405);
   assert.deepEqual((await invoke(handler, { resource: 'feed', mode: 'breaking' })).body.articles, []);
   assert.equal(loads, 1);
+});
+
+test('a headline found in multiple sources keeps each category without duplicating the article', async () => {
+  const item = {
+    title: nigeria.title, url: nigeria.source_url, source: nigeria.source, publishedAt: published_at,
+    category: 'nigeria', categories: ['politics'],
+  };
+  const snapshot = await loadPublicNews([
+    { id: 'national', collect: async () => [item] },
+    { id: 'business', collect: async () => [{ ...item, url: item.url + '?utm_source=feed', category: 'business' }] },
+  ]);
+  assert.equal(snapshot.articles.length, 1);
+  assert.deepEqual(snapshot.articles[0].categories, ['nigeria', 'politics', 'business']);
+  const handler = createPublicNewsHandler(async () => snapshot);
+  for (const category of snapshot.articles[0].categories) {
+    const response = await invoke(handler, { resource: 'feed', category });
+    assert.equal(response.body.articles[0].slug, snapshot.articles[0].slug);
+  }
 });
 
 test('provider outages return an explicit error instead of a successful empty feed', async () => {

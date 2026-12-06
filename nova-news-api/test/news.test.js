@@ -56,6 +56,10 @@ test('official publisher feeds work without credentials and an explicit RSS list
     .filter(provider => provider.id.startsWith('rss-'));
   assert(publicFeeds.some(provider => provider.id === 'rss-nodejs-blog'));
   assert(publicFeeds.some(provider => provider.id === 'rss-go-blog'));
+  for (const category of ['africa', 'business', 'education', 'entertainment', 'health', 'politics', 'science', 'sports']) {
+    assert(publicFeeds.some(provider => provider.id === 'rss-bbc-' + category));
+  }
+  assert(publicFeeds.some(provider => provider.id === 'rss-un-peace-security'));
   const replaced = configuredProviders({
     NEWS_GOOGLE_ENABLED: 'false', NEWS_DDG_ENABLED: 'false', DEV3TOOLS_NEWS_ENABLED: 'false',
     NEWS_RSS_FEEDS_JSON: '[]', NEWS_CURRENT_BENCH_ENABLED: 'false',
@@ -185,20 +189,20 @@ test('dev3tools/NewsAPI flags stale feeds unless archive imports are explicitly 
 
 test('public discovery snapshot imports only fresh direct headlines and preserves original attribution', async () => {
   const published = new Date(Date.now() - 60_000).toISOString();
-  const nigeria = { title: raw.title, url: 'https://punchng.com/nigeria-story/', published, category: 'Nigeria', summary: 'Do not import copied excerpts.' };
+  const nigeria = { title: raw.title, url: 'https://punchng.com/nigeria-story/', published, category: 'Nigeria', categories: ['Nigeria', 'Politics'], summary: 'Do not import copied excerpts.' };
   const world = { title: 'World story', url: 'https://www.bbc.co.uk/news/articles/story', published, category: 'World' };
   const snapshot = {
     generated_at: published,
     articles: [nigeria, world, { ...world, url: 'https://news.google.com/rss/articles/token' },
-      { ...world, published: '2020-01-01T00:00:00Z' }, { ...nigeria, category: 'Politics' }],
+      { ...world, published: '2020-01-01T00:00:00Z' }, { ...nigeria, category: 'Unknown' }],
   };
   const provider = currentBench(async url => {
     assert.equal(url.href, 'https://raw.githubusercontent.com/Adura2410/Current-bench-/main/data/news.json');
     return Response.json(snapshot);
   });
   assert.deepEqual(await provider.collect(), [
-    { title: nigeria.title, url: nigeria.url, publishedAt: published, category: 'nigeria', source: 'Punch Nigeria', country: 'NG' },
-    { title: world.title, url: world.url, publishedAt: published, category: 'world', source: 'BBC News' },
+    { title: nigeria.title, url: nigeria.url, publishedAt: published, category: 'nigeria', source: 'Punch Nigeria', country: 'NG', categories: ['nigeria', 'politics'] },
+    { title: world.title, url: world.url, publishedAt: published, category: 'world', source: 'BBC News', categories: [] },
   ]);
   const stale = currentBench(async () => Response.json({ ...snapshot, generated_at: '2020-01-01T00:00:00Z' }));
   await assert.rejects(stale.collect(), /no recent snapshot/);

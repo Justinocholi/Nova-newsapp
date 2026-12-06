@@ -44,7 +44,7 @@ The backend Dockerfile can build and run the API image. If the build environment
 
 ### Vercel public newsroom
 
-The root Vercel deployment includes a same-origin public news function. It reads current headlines from the keyless Nigeria, World, and Technology providers and supports browsing, search, and article links without a database. Vercel installs the backend's production dependencies for the shared providers. For a separate Express deployment, set `VITE_API_URL` to its reachable HTTPS API base including `/api`. Account features and analytics require that backend.
+The root Vercel deployment includes a same-origin public news function. It reads current headlines from the keyless news providers across all twelve categories and supports browsing, search, and article links without a database. Vercel installs the backend's production dependencies for the shared providers. For a separate Express deployment, set `VITE_API_URL` to its reachable HTTPS API base including `/api`. Account features and analytics require that backend.
 
 After a Vercel deployment, verify that `/api/news/feed?category=nigeria` and `/api/news/feed?category=world` return JSON with attributed articles. The public preview uses its own provider cache and does not read the development database.
 

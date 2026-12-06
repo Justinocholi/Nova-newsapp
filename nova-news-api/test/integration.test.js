@@ -81,7 +81,7 @@ test('API journeys preserve account, collection, story, and cache behavior', {
   const publishedAt = new Date(Date.now() - 60_000).toISOString();
   const fixture = {
     title: 'Lagos railway expansion opens new stations', source: 'QA Publisher A',
-    url: 'https://publisher-a.org/railway', category: 'nigeria', state: 'lagos', country: 'NG', publishedAt,
+    url: 'https://publisher-a.org/railway', category: 'nigeria', state: 'lagos', country: 'NG', categories: ['politics'], publishedAt,
     excerpt: 'The Lagos railway expansion will add three new stations.',
   };
   const adapters = [
@@ -125,6 +125,7 @@ test('API journeys preserve account, collection, story, and cache behavior', {
   assert.equal(story.articles.length, 2);
   assert.equal(story.perspectives.length, 2);
   assert.equal((await call('/api/news/feed?category=education')).data.articles.length, 1);
+  assert.equal((await call('/api/news/feed?category=politics')).data.articles.length, 1);
   assert.equal((await call('/api/news/feed?source=QA%20Publisher%20A')).data.articles.length, 1);
   assert.equal((await call('/api/news/feed?from=2026-02-31', { status: 400 })).data.error, 'Invalid discovery filters.');
   assert.equal((await call('/api/news/status')).data.providers.find(provider => provider.provider === 'fixture-rss').healthy, false);

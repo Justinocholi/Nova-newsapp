@@ -68,12 +68,14 @@ function normalize(raw, provider, now = new Date()) {
   if (!title || !canonicalSourceUrl || !raw.publishedAt || !Number.isFinite(publishedAt.getTime()) ||
       publishedAt > new Date(now.getTime() + 3600_000)) return null;
   const category = CATEGORIES.includes(raw.category) ? raw.category : 'world';
+  const newsCategories = [...new Set([category, ...(Array.isArray(raw.categories)
+    ? raw.categories.filter(value => CATEGORIES.includes(value)) : [])])];
   const source = cleanText(raw.source, 140) || new URL(sourceUrl).hostname;
   const excerpt = cleanText(raw.excerpt, 420);
   const country = /^[A-Z]{2}$/.test(raw.country) ? raw.country : null;
   const hash = createHash('sha256').update(canonicalSourceUrl).digest('hex').slice(0, 18);
   return {
-    title, source, sourceUrl, canonicalSourceUrl, excerpt, publishedAt, category, country, provider,
+    title, source, sourceUrl, canonicalSourceUrl, excerpt, publishedAt, category, newsCategories, country, provider,
     state: STATES.includes(raw.state) ? raw.state : 'national',
     imageUrl: canonicalUrl(raw.imageUrl), topics: terms(title).slice(0, 10),
     slug: `${slugify(title, { lower: true, strict: true }).slice(0, 145) || 'article'}-${hash}`,
