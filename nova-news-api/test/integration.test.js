@@ -27,6 +27,7 @@ test('API journeys preserve account, collection, story, and cache behavior', {
   assert.equal(output.status, 0, output.stderr);
   const pool = require('../db/pool');
   const { collectAll } = require('../news/collector');
+  const { dev3ToolsNews, newsData } = require('../news/providers');
   const { server } = require('../server');
   if (!server.listening) await once(server, 'listening');
   t.after(async () => {
@@ -85,18 +86,32 @@ test('API journeys preserve account, collection, story, and cache behavior', {
   };
   const adapters = [
     { id: 'fixture-rss', collect: async () => [fixture, { ...fixture, url: fixture.url + '?utm_source=test' }] },
-    { id: 'fixture-search', collect: async () => [{
-      ...fixture, source: 'QA Publisher B', url: 'https://publisher-b.org/railway',
-      title: 'Lagos railway expansion opens stations', excerpt: 'The Lagos railway expansion will begin service on Monday.',
-    }, {
-      ...fixture, title: 'Abuja education ministry opens school', category: 'education', state: 'abuja',
-      source: 'QA Publisher B', url: 'https://publisher-b.org/school', excerpt: 'The education ministry is enrolling new students.',
-    }] },
+    newsData('unit-test-key', 'ng', async () => Response.json({
+      status: 'success',
+      results: [{
+        source_name: 'QA Publisher B', link: 'https://publisher-b.org/railway',
+        title: 'Lagos railway expansion opens stations', description: 'The Lagos railway expansion will begin service on Monday.',
+        category: ['top'], pubDate: publishedAt,
+      }, {
+        title: 'Abuja education ministry opens school', category: ['education'], source_name: 'QA Publisher B',
+        link: 'https://publisher-b.org/school', description: 'The education ministry is enrolling new students.', pubDate: publishedAt,
+      }],
+    })),
+    dev3ToolsNews('us', 'general', true, async () => Response.json({
+      status: 'ok', articles: [{
+        title: 'Historical global headline', url: 'https://publisher-c.org/archive',
+        source: { name: 'QA Publisher C' }, publishedAt: '2022-04-21T12:05:07Z',
+      }],
+    })),
   ];
   const errors = [];
   const options = { wait: async () => {}, log: event => { if (event.error) errors.push(event.error); } };
   const first = await collectAll(adapters, options);
   assert(first.every(result => result.healthy), errors.join('; '));
+  assert.equal(first.find(result => result.provider === 'newsdata').count, 2);
+  const archive = (await call('/api/news/feed?country=US&category=world')).data.articles;
+  assert.equal(archive.length, 1);
+  assert.equal(archive[0].published_at, '2022-04-21T12:05:07.000Z');
   await collectAll(adapters, options);
   const failed = await collectAll([{ id: 'fixture-rss', collect: async () => { throw new Error('fixture outage'); } }], options);
   assert.equal(failed[0].healthy, false);

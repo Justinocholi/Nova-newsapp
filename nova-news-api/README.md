@@ -13,6 +13,8 @@ Express serves discovery, story timelines, account data and optional intelligenc
 | `FRONTEND_DIST_DIR` | Absolute path to the built Vite frontend when Express serves it. |
 | `TRUST_PROXY_HOPS` | Number of trusted reverse proxies in front of Express. Omit for direct access. |
 | `NEWS_GOOGLE_ENABLED`, `NEWS_DDG_ENABLED` | Set either to `false` to disable the adapter. Google News uses RSS search. DuckDuckGo uses its news results endpoint and may change upstream. |
+| `NEWSDATA_API_KEY`, `NEWSDATA_COUNTRY` | NewsData.io API key and two-letter country filter. Defaults to `ng` (Nigeria). Register the key to enable the adapter. |
+| `DEV3TOOLS_NEWS_ENABLED`, `DEV3TOOLS_NEWS_COUNTRY`, `DEV3TOOLS_NEWS_CATEGORIES`, `DEV3TOOLS_NEWS_INCLUDE_ARCHIVE` | Public dev3tools/NewsAPI snapshot configuration. Defaults to US general headlines with a seven-day freshness window. |
 | `NEWS_DISCOVERY_QUERY` | Query for Nigeria headlines and the DuckDuckGo and Oxylabs adapters. Defaults to “Nigeria current affairs”. |
 | `NEWS_RSS_FEEDS_JSON` | Optional JSON list of feed objects with `id`, `url`, `category`, and optional `country` or `state`. Add feeds you are authorized to use. Direct RSS feeds are opt-in. |
 | `NEWS_EXTRACT_HOSTS` | Comma-separated exact publisher domains you have permission to access for metadata enrichment. Disabled by default. |
@@ -23,6 +25,18 @@ Express serves discovery, story timelines, account data and optional intelligenc
 | `SENDGRID_API_KEY`, `SENDGRID_FROM_EMAIL` | Optional password recovery email configuration. Configure a verified sender. |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_BRONZE`, `STRIPE_PRICE_SILVER`, `STRIPE_PRICE_GOLD` | Optional hosted Checkout and webhook configuration. Set these together and verify the Stripe test-mode flow before enabling subscriptions. |
 | `FLUTTERWAVE_SECRET_KEY` | Existing optional Flutterwave webhook configuration. |
+
+### NewsData.io
+
+The linked [Free News API comparison](https://github.com/free-news-api/news-api) lists NewsData.io. Nova uses its `/api/1/latest` endpoint as the first provider when `NEWSDATA_API_KEY` is present. The worker requests one page of English-language coverage each cycle and stores the headline, publisher, link, excerpt, and image metadata through the existing deduplication pipeline. Other configured providers continue to run. Set `NEWS_GOOGLE_ENABLED=false` and `NEWS_DDG_ENABLED=false` to disable those adapters if desired.
+
+Keep the key in the worker’s secret configuration and allow HTTPS egress to `newsdata.io`. Set `NEWS_REFRESH_MINUTES` according to your plan’s request allowance. For example, a two-hour interval makes about 12 regular requests a day, plus retries and manual runs. After configuring the worker, run `npm run news:collect` and check the `newsdata` entry in `/api/news/status`. [NewsData.io documentation](https://newsdata.io/documentation)
+
+### dev3tools/NewsAPI
+
+The worker reads the repository's published JSON snapshots from `raw.githubusercontent.com` without an API key. The default feed is `us` / `general`. Supported country codes are `au`, `fr`, `gb`, `in`, `ru`, and `us`. Set `DEV3TOOLS_NEWS_CATEGORIES` to a comma-separated list of `general`, `business`, `entertainment`, `health`, `science`, `sports`, and `technology` as needed. Nigeria coverage is available through NewsData.io.
+
+The published snapshots checked during integration date to 2022. By default, the worker rejects snapshots with no articles published within the last seven days and reports the condition in its logs. Use `DEV3TOOLS_NEWS_INCLUDE_ARCHIVE=true` to import historical articles with their original dates, or `DEV3TOOLS_NEWS_ENABLED=false` to disable the provider. [dev3tools/NewsAPI](https://github.com/dev3tools/NewsAPI)
 
 Example feed configuration:
 

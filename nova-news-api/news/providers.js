@@ -1,7 +1,7 @@
 'use strict';
 
 const { XMLParser } = require('fast-xml-parser');
-const { canonicalUrl, cleanText, webUrl } = require('./model');
+const { CATEGORIES, canonicalUrl, cleanText, webUrl } = require('./model');
 
 const parser = new XMLParser({
   ignoreAttributes: false, processEntities: false,
@@ -139,6 +139,82 @@ function duckDuckGo(query, fetcher) {
   };
 }
 
+function newsData(apiKey, country = 'ng', fetcher) {
+  const url = new URL('https://newsdata.io/api/1/latest');
+  const countryCode = country.trim().toLowerCase();
+  if (!/^[a-z]{2}$/.test(countryCode)) throw new Error('NEWSDATA_COUNTRY must be a two-letter country code');
+  url.search = new URLSearchParams({ apikey: apiKey, country: countryCode, language: 'en', timezone: 'UTC' });
+  return {
+    id: 'newsdata',
+    async collect() {
+      const body = await download(url, [url.hostname], {}, fetcher);
+      let response;
+      try {
+        response = JSON.parse(body);
+      } catch {
+        throw new Error('NewsData.io returned invalid JSON');
+      }
+      if (response?.status !== 'success' || !Array.isArray(response.results)) {
+        throw new Error('NewsData.io returned an unsuccessful or invalid response');
+      }
+      return response.results.slice(0, 80).map(item => {
+        const category = array(item?.category)
+          .map(value => value === 'technology' ? 'tech' : value)
+          .find(value => CATEGORIES.includes(value));
+        const date = item?.pubDate;
+        // The API returns a UTC wall-clock timestamp when timezone=UTC.
+        const publishedAt = typeof date === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(date)
+          ? date.replace(' ', 'T') + 'Z' : date;
+        return {
+          title: item?.title, url: item?.link, source: item?.source_name, excerpt: item?.description,
+          imageUrl: item?.image_url, publishedAt, country: countryCode.toUpperCase(),
+          category: category || (countryCode === 'ng' ? 'nigeria' : 'world'),
+        };
+      });
+    },
+  };
+}
+
+const DEV3TOOLS_COUNTRIES = ['au', 'fr', 'gb', 'in', 'ru', 'us'];
+const DEV3TOOLS_CATEGORIES = {
+  general: 'world', business: 'business', entertainment: 'entertainment',
+  health: 'health', science: 'science', sports: 'sports', technology: 'tech',
+};
+
+function dev3ToolsNews(country, category, includeArchive, fetcher) {
+  if (!DEV3TOOLS_COUNTRIES.includes(country)) throw new Error('Unsupported DEV3TOOLS_NEWS_COUNTRY');
+  if (!Object.hasOwn(DEV3TOOLS_CATEGORIES, category)) throw new Error('Unsupported DEV3TOOLS_NEWS_CATEGORIES entry');
+  const host = 'raw.githubusercontent.com';
+  const url = `https://${host}/dev3tools/NewsAPI/HEAD/top-headlines/category/${category}/${country}.json`;
+  return {
+    id: `dev3tools-newsapi-${country}-${category}`,
+    async collect() {
+      const body = await download(url, [host], {}, fetcher);
+      let response;
+      try {
+        response = JSON.parse(body);
+      } catch {
+        throw new Error('dev3tools/NewsAPI returned invalid JSON');
+      }
+      if (response?.status !== 'ok' || !Array.isArray(response.articles)) {
+        throw new Error('dev3tools/NewsAPI returned an unsuccessful or invalid response');
+      }
+
+      const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+      const articles = response.articles.filter(item => typeof item?.publishedAt === 'string' &&
+        (includeArchive || Date.parse(item.publishedAt) >= cutoff));
+      if (!includeArchive && response.articles.length && !articles.length) {
+        throw new Error('dev3tools/NewsAPI snapshot has no articles published in the last seven days');
+      }
+      return articles.slice(0, 80).map(item => ({
+        title: item.title, url: item.url, source: item.source?.name, excerpt: item.description,
+        imageUrl: item.urlToImage, publishedAt: item.publishedAt, country: country.toUpperCase(),
+        category: DEV3TOOLS_CATEGORIES[category],
+      }));
+    },
+  };
+}
+
 function oxylabs(username, password, query, fetcher) {
   return {
     id: 'oxylabs',
@@ -164,6 +240,17 @@ function oxylabs(username, password, query, fetcher) {
 
 function configuredProviders(env = process.env) {
   const providers = [];
+  if (env.NEWSDATA_API_KEY?.trim()) {
+    providers.push(newsData(env.NEWSDATA_API_KEY.trim(), env.NEWSDATA_COUNTRY || 'ng'));
+  }
+  if (env.DEV3TOOLS_NEWS_ENABLED !== 'false') {
+    const country = (env.DEV3TOOLS_NEWS_COUNTRY || 'us').trim().toLowerCase();
+    const categories = [...new Set((env.DEV3TOOLS_NEWS_CATEGORIES || 'general').split(',')
+      .map(category => category.trim().toLowerCase()))];
+    for (const category of categories) {
+      providers.push(dev3ToolsNews(country, category, env.DEV3TOOLS_NEWS_INCLUDE_ARCHIVE === 'true'));
+    }
+  }
   const query = env.NEWS_DISCOVERY_QUERY || 'Nigeria current affairs';
   if (env.NEWS_GOOGLE_ENABLED !== 'false') {
     const searches = [
@@ -197,4 +284,4 @@ function configuredProviders(env = process.env) {
   return providers;
 }
 
-module.exports = { configuredProviders, createExtractor, download, duckDuckGo, oxylabs, parseFeed, publisherMetadata, robotsAllow, rss };
+module.exports = { configuredProviders, createExtractor, dev3ToolsNews, download, duckDuckGo, newsData, oxylabs, parseFeed, publisherMetadata, robotsAllow, rss };

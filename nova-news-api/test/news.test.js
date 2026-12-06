@@ -5,7 +5,7 @@ const test = require('node:test');
 const { collectAll, selectStory } = require('../news/collector');
 const { canonicalUrl, normalize, terms } = require('../news/model');
 const { answerQuestion, extractTakeaways, summarizeArticle } = require('../news/intelligence');
-const { createExtractor, download, parseFeed, publisherMetadata, robotsAllow, duckDuckGo, oxylabs } = require('../news/providers');
+const { configuredProviders, createExtractor, dev3ToolsNews, download, parseFeed, publisherMetadata, robotsAllow, duckDuckGo, newsData, oxylabs } = require('../news/providers');
 
 const now = new Date('2026-06-08T12:00:00Z');
 const raw = {
@@ -78,6 +78,89 @@ test('search adapters use configured contracts without requiring paid credential
     return Response.json({ results: [{ content: { results: { news: [{ title: raw.title, url: raw.url, date: raw.publishedAt }] } } }] });
   });
   assert.equal((await paid.collect())[0].title, raw.title);
+});
+
+test('NewsData.io is the first configured provider and normalizes attributed Nigeria headlines', async () => {
+  assert.equal(configuredProviders({ NEWSDATA_API_KEY: 'unit-test-key' })[0].id, 'newsdata');
+  assert(!configuredProviders({}).some(provider => provider.id === 'newsdata'));
+  assert.throws(() => configuredProviders({ NEWSDATA_API_KEY: 'unit-test-key', NEWSDATA_COUNTRY: 'Nigeria' }), /two-letter/);
+
+  const provider = newsData('unit-test-key', 'NG', async (url, options) => {
+    assert.equal(url.origin, 'https://newsdata.io');
+    assert.equal(url.pathname, '/api/1/latest');
+    assert.deepEqual(Object.fromEntries(url.searchParams), {
+      apikey: 'unit-test-key', country: 'ng', language: 'en', timezone: 'UTC',
+    });
+    assert.equal(options.redirect, 'error');
+    return Response.json({
+      status: 'success',
+      results: [{
+        title: raw.title, link: raw.url, source_name: raw.source, description: raw.excerpt,
+        image_url: 'https://publisher.org/railway.jpg', pubDate: '2026-06-08 10:00:00', category: ['top', 'technology'],
+      }],
+      nextPage: 'unused-cursor',
+    });
+  });
+  const [item] = await provider.collect();
+  const article = normalize(item, provider.id, now);
+  assert.equal(article.source, raw.source);
+  assert.equal(article.sourceUrl, 'https://publisher.org/story?utm_source=feed&edition=1');
+  assert.equal(article.publishedAt.toISOString(), raw.publishedAt.replace('Z', '.000Z'));
+  assert.equal(article.category, 'tech');
+  assert.equal(article.country, 'NG');
+  assert.equal(article.imageUrl, 'https://publisher.org/railway.jpg');
+});
+
+test('NewsData.io accepts empty pages and reports errors without exposing provider response data', async () => {
+  const empty = newsData('unit-test-key', 'ng', async () => Response.json({ status: 'success', results: [] }));
+  assert.deepEqual(await empty.collect(), []);
+  const rejected = newsData('unit-test-key', 'ng', async () => Response.json({
+    status: 'error', results: { message: 'sensitive upstream details' },
+  }));
+  await assert.rejects(rejected.collect(), { message: 'NewsData.io returned an unsuccessful or invalid response' });
+  const limited = newsData('unit-test-key', 'ng', async () => new Response('sensitive upstream details', { status: 429 }));
+  await assert.rejects(limited.collect(), { message: 'Provider HTTP 429' });
+});
+
+test('dev3tools/NewsAPI uses the public repository and discards old articles from mixed snapshots', async () => {
+  const latest = new Date(Date.now() - 60_000).toISOString();
+  const recent = {
+    source: { name: raw.source }, title: raw.title, url: raw.url,
+    description: raw.excerpt, urlToImage: 'https://publisher.org/railway.jpg', publishedAt: latest,
+    content: 'Article text Nova should not import',
+  };
+  const provider = dev3ToolsNews('gb', 'technology', false, async (url, options) => {
+    assert.equal(url.href, 'https://raw.githubusercontent.com/dev3tools/NewsAPI/HEAD/top-headlines/category/technology/gb.json');
+    assert.equal(options.headers.Authorization, undefined);
+    return Response.json({ status: 'ok', articles: [{ ...recent, publishedAt: '2022-04-21T12:05:07Z' }, recent] });
+  });
+  const items = await provider.collect();
+  assert.equal(items.length, 1);
+  const article = normalize(items[0], provider.id);
+  assert.equal(article.source, raw.source);
+  assert.equal(article.category, 'tech');
+  assert.equal(article.country, 'GB');
+  assert.equal(article.publishedAt.toISOString(), latest);
+  assert.equal(article.imageUrl, 'https://publisher.org/railway.jpg');
+  assert.equal(items[0].content, undefined);
+});
+
+test('dev3tools/NewsAPI flags stale feeds unless archive imports are explicitly enabled', async () => {
+  const publishedAt = '2022-04-21T12:05:07Z';
+  const fetcher = async () => Response.json({ status: 'ok', articles: [{ title: raw.title, url: raw.url, publishedAt }] });
+  await assert.rejects(dev3ToolsNews('us', 'general', false, fetcher).collect(), /last seven days/);
+  const [archived] = await dev3ToolsNews('us', 'general', true, fetcher).collect();
+  assert.equal(archived.publishedAt, publishedAt);
+  assert.equal(archived.category, 'world');
+  assert(configuredProviders({}).some(provider => provider.id === 'dev3tools-newsapi-us-general'));
+  assert(!configuredProviders({ DEV3TOOLS_NEWS_ENABLED: 'false' }).some(provider => provider.id.startsWith('dev3tools')));
+  assert.throws(() => configuredProviders({ DEV3TOOLS_NEWS_COUNTRY: 'ng' }), /Unsupported DEV3TOOLS_NEWS_COUNTRY/);
+  assert.throws(() => configuredProviders({ DEV3TOOLS_NEWS_CATEGORIES: '../general' }), /Unsupported DEV3TOOLS_NEWS_CATEGORIES/);
+  assert.deepEqual(
+    configuredProviders({ DEV3TOOLS_NEWS_COUNTRY: 'GB', DEV3TOOLS_NEWS_CATEGORIES: 'general, science, general' })
+      .filter(provider => provider.id.startsWith('dev3tools')).map(provider => provider.id),
+    ['dev3tools-newsapi-gb-general', 'dev3tools-newsapi-gb-science'],
+  );
 });
 
 test('provider failure retries and preserves independently collected articles', async () => {
