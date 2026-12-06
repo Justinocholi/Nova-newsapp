@@ -1,5 +1,5 @@
 export type Tier = 'free' | 'bronze' | 'silver' | 'gold';
-export type Category = 'politics' | 'tech' | 'sports' | 'business' | 'entertainment';
+export type Category = 'politics' | 'tech' | 'sports' | 'business' | 'entertainment' | 'science' | 'health' | 'world' | 'africa' | 'nigeria' | 'education' | 'security';
 export type State = 'national' | 'lagos' | 'kano' | 'abuja' | 'rivers';
 
 export interface User {
@@ -38,6 +38,12 @@ export interface Article {
   isPremium: boolean;
   isBreaking: boolean;
   isSaved?: boolean;
+  storyId?: string;
+  country?: string;
+  publisherCount?: number;
+  isEditorsPick?: boolean;
+  takeaways?: string[];
+  isTruncated?: boolean;
 }
 
 export interface TierPricing {

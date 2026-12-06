@@ -2,6 +2,8 @@
 
 const express = require('express');
 const pool    = require('../db/pool');
+const { CATEGORIES } = require('../news/model');
+const { extractTakeaways } = require('../news/intelligence');
 const { authenticate, optionalAuthenticate } = require('../middleware/auth');
 
 const router = express.Router();
@@ -12,7 +14,7 @@ const PAID_TIERS = ['bronze', 'silver', 'gold'];
 /** Returns true if the user has an active paid subscription. */
 function isPaidUser(user) {
   if (!user) return false;
-  return PAID_TIERS.includes(user.tier) && user.subscription_status !== 'inactive';
+  return PAID_TIERS.includes(user.tier) && user.subscription_status === 'active';
 }
 
 /**
@@ -41,7 +43,7 @@ router.get('/feed', optionalAuthenticate, async (req, res) => {
     const category = req.query.category;
     const state    = req.query.state;
 
-    const validCategories = ['politics', 'tech', 'sports', 'business', 'entertainment'];
+    const validCategories = CATEGORIES;
     const validStates     = ['lagos', 'kano', 'abuja', 'rivers', 'national'];
 
     if (category && !validCategories.includes(category)) {
@@ -229,7 +231,7 @@ router.get('/search', optionalAuthenticate, async (req, res) => {
       conditions.push('a.is_premium = FALSE');
     }
 
-    const validCategories = ['politics', 'tech', 'sports', 'business', 'entertainment'];
+    const validCategories = CATEGORIES;
     if (category) {
       if (!validCategories.includes(category)) {
         return res.status(400).json({ error: `Invalid category. Must be one of: ${validCategories.join(', ')}` });
@@ -313,7 +315,7 @@ router.get('/:slug', optionalAuthenticate, async (req, res) => {
       SELECT a.id, a.title, a.slug, a.content, a.excerpt, a.image_url,
              a.source, a.source_url, a.category, a.state,
              a.is_premium, a.is_breaking, a.view_count,
-             a.published_at, a.updated_at,
+             a.published_at, a.updated_at, a.story_id, a.topics, a.country, a.provider,
              u.first_name AS author_first_name,
              u.last_name  AS author_last_name
       FROM articles a
@@ -343,7 +345,10 @@ router.get('/:slug', optionalAuthenticate, async (req, res) => {
     // Apply content gating for premium articles
     const gatedArticle = applyContentGate(article, req.user);
 
-    return res.status(200).json({ article: gatedArticle });
+    res.set('Cache-Control', 'private, no-store');
+    return res.status(200).json({ article: {
+      ...gatedArticle, takeaways: extractTakeaways(gatedArticle.excerpt || gatedArticle.content),
+    } });
   } catch (err) {
     console.error('[GET /articles/:slug]', err.message);
     return res.status(500).json({ error: 'Could not retrieve article.' });

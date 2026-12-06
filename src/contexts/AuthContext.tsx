@@ -1,17 +1,24 @@
-import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { api, ApiError } from '@/lib/api';
 import { User } from '@/lib/types';
 
-interface AuthContextValue {
-  user: User | null;
-  token: string | null;
-  isLoggedIn: boolean;
-  isAdmin: boolean;
-  isInitializing: boolean;
-  login: (email: string, password: string) => Promise<void>;
-  register: (data: RegisterData) => Promise<void>;
-  logout: () => void;
-  updateUser: (updates: Partial<User>) => void;
-}
+type Profile = {
+  id: string;
+  email: string;
+  first_name?: string;
+  last_name?: string;
+  phone?: string;
+  profile_image_url?: string;
+  tier: User['tier'];
+  subscription_status: User['subscriptionStatus'];
+  subscription_end_date?: string;
+  referral_code: string;
+  referral_earnings_this_month?: number | string;
+  referral_earnings_lifetime?: number | string;
+  total_referrals?: number;
+  role: User['role'];
+  created_at?: string;
+};
 
 interface RegisterData {
   email: string;
@@ -21,121 +28,121 @@ interface RegisterData {
   referralCode?: string;
 }
 
+interface AuthContextValue {
+  user: User | null;
+  token: string | null;
+  isLoggedIn: boolean;
+  isAdmin: boolean;
+  isInitializing: boolean;
+  login: (email: string, password: string) => Promise<void>;
+  register: (data: RegisterData) => Promise<void>;
+  logout: () => Promise<void>;
+  refreshProfile: () => Promise<void>;
+}
+
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-const DEMO_USER: User = {
-  id: 'user-demo-1',
-  email: 'demo@novanews.ng',
-  firstName: 'Chisom',
-  lastName: 'Okafor',
-  tier: 'silver',
-  subscriptionStatus: 'active',
-  subscriptionEndDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-  referralCode: 'CHISOM2025',
-  referralEarningsThisMonth: 1500,
-  referralEarningsLifetime: 12750,
-  totalReferrals: 17,
-  role: 'user',
-  createdAt: new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString(),
-};
+function mapProfile(profile: Profile): User {
+  return {
+    id: profile.id,
+    email: profile.email,
+    phone: profile.phone,
+    firstName: profile.first_name || '',
+    lastName: profile.last_name || '',
+    profileImageUrl: profile.profile_image_url,
+    tier: profile.tier,
+    subscriptionStatus: profile.subscription_status,
+    subscriptionEndDate: profile.subscription_end_date,
+    referralCode: profile.referral_code,
+    referralEarningsThisMonth: Number(profile.referral_earnings_this_month ?? 0),
+    referralEarningsLifetime: Number(profile.referral_earnings_lifetime ?? 0),
+    totalReferrals: profile.total_referrals ?? 0,
+    role: profile.role,
+    createdAt: profile.created_at || '',
+  };
+}
 
-const ADMIN_USER: User = {
-  ...DEMO_USER,
-  id: 'admin-1',
-  email: 'admin@novanews.ng',
-  firstName: 'Admin',
-  lastName: 'Nova',
-  role: 'admin',
-  tier: 'gold',
-};
+let pendingRefresh: Promise<{ accessToken: string }> | undefined;
+function refreshSession() {
+  pendingRefresh ??= api.post<{ accessToken: string }>('/auth/refresh-token')
+    .finally(() => { pendingRefresh = undefined; });
+  return pendingRefresh;
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
-  // Stays true until localStorage is read; guards protected routes from
-  // redirecting before the persisted session is restored.
-  const [isInitializing, setIsInitializing] = useState(true);
+  const [isInitializing, setInitializing] = useState(true);
+  const generation = useRef(0);
+
+  const loadProfile = useCallback(async (accessToken: string, version: number) => {
+    const { user: profile } = await api.get<{ user: Profile }>('/users/profile', accessToken);
+    if (generation.current === version) {
+      setUser(mapProfile(profile));
+      setToken(accessToken);
+    }
+  }, []);
 
   useEffect(() => {
-    const savedToken = localStorage.getItem('nova_token');
-    const savedUser = localStorage.getItem('nova_user');
-    if (savedToken && savedUser) {
+    const version = generation.current;
+    let active = true;
+    const refresh = async () => {
       try {
-        setToken(savedToken);
-        setUser(JSON.parse(savedUser));
-      } catch {
-        localStorage.removeItem('nova_token');
-        localStorage.removeItem('nova_user');
+        const { accessToken } = await refreshSession();
+        if (active && generation.current === version) await loadProfile(accessToken, version);
+      } catch (error) {
+        if (active && generation.current === version && error instanceof ApiError && error.status === 401) {
+          setToken(null);
+          setUser(null);
+        }
+      } finally {
+        if (active) setInitializing(false);
       }
-    }
-    setIsInitializing(false);
-  }, []);
-
-  const login = useCallback(async (email: string, _password: string) => {
-    // In production, this would call the API. Using mock auth for demo.
-    await new Promise(resolve => setTimeout(resolve, 800));
-
-    const loggedInUser = email.includes('admin') ? ADMIN_USER : { ...DEMO_USER, email };
-    const mockToken = `mock_jwt_${Date.now()}`;
-
-    setUser(loggedInUser);
-    setToken(mockToken);
-    localStorage.setItem('nova_token', mockToken);
-    localStorage.setItem('nova_user', JSON.stringify(loggedInUser));
-  }, []);
-
-  const register = useCallback(async (data: RegisterData) => {
-    await new Promise(resolve => setTimeout(resolve, 1000));
-
-    const newUser: User = {
-      id: `user-${Date.now()}`,
-      email: data.email,
-      firstName: data.firstName,
-      lastName: data.lastName,
-      tier: 'free',
-      subscriptionStatus: 'inactive',
-      referralCode: `${data.firstName.toUpperCase()}${Date.now().toString().slice(-4)}`,
-      referralEarningsThisMonth: 0,
-      referralEarningsLifetime: 0,
-      totalReferrals: 0,
-      role: 'user',
-      createdAt: new Date().toISOString(),
     };
+    if (isInitializing) void refresh();
+    const timer = token ? window.setInterval(refresh, 12 * 60_000) : undefined;
+    const onFocus = () => { if (token && document.visibilityState === 'visible') void refresh(); };
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [isInitializing, loadProfile, token]);
 
-    const mockToken = `mock_jwt_${Date.now()}`;
-    setUser(newUser);
-    setToken(mockToken);
-    localStorage.setItem('nova_token', mockToken);
-    localStorage.setItem('nova_user', JSON.stringify(newUser));
-  }, []);
+  const authenticate = useCallback(async (endpoint: string, body: unknown) => {
+    const version = ++generation.current;
+    const result = await api.post<{ accessToken: string; user: Profile }>(endpoint, body);
+    if (generation.current !== version) return;
+    setToken(result.accessToken);
+    setUser(mapProfile(result.user));
+    setInitializing(false);
+    await loadProfile(result.accessToken, version).catch(() => {});
+  }, [loadProfile]);
 
-  const logout = useCallback(() => {
+  const login = useCallback((email: string, password: string) =>
+    authenticate('/auth/login', { email, password }), [authenticate]);
+
+  const register = useCallback((data: RegisterData) => authenticate('/auth/register', {
+    email: data.email, password: data.password, first_name: data.firstName,
+    last_name: data.lastName, referral_code: data.referralCode,
+  }), [authenticate]);
+
+  const logout = useCallback(async () => {
+    await api.post('/auth/logout');
+    generation.current += 1;
     setUser(null);
     setToken(null);
-    localStorage.removeItem('nova_token');
-    localStorage.removeItem('nova_user');
   }, []);
 
-  const updateUser = useCallback((updates: Partial<User>) => {
-    setUser(prev => {
-      if (!prev) return prev;
-      const updated = { ...prev, ...updates };
-      localStorage.setItem('nova_user', JSON.stringify(updated));
-      return updated;
-    });
-  }, []);
+  const refreshProfile = useCallback(async () => {
+    if (token) await loadProfile(token, generation.current);
+  }, [loadProfile, token]);
 
   return (
     <AuthContext.Provider value={{
-      user,
-      token,
-      isLoggedIn: !!user,
-      isAdmin: user?.role === 'admin',
-      isInitializing,
-      login,
-      register,
-      logout,
-      updateUser,
+      user, token, isInitializing, isLoggedIn: Boolean(user), isAdmin: user?.role === 'admin',
+      login, register, logout, refreshProfile,
     }}>
       {children}
     </AuthContext.Provider>
@@ -143,7 +150,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 }
 
 export function useAuth() {
-  const ctx = useContext(AuthContext);
-  if (!ctx) throw new Error('useAuth must be used within AuthProvider');
-  return ctx;
+  const context = useContext(AuthContext);
+  if (!context) throw new Error('useAuth must be used within AuthProvider');
+  return context;
 }

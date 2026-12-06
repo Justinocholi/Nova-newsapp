@@ -1,4 +1,8 @@
 import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useAuth } from '@/contexts/AuthContext';
+import { api } from '@/lib/api';
+import type { Pagination } from '@/lib/news';
 import { Search, Edit2, Shield } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { useToast } from '@/hooks/use-toast';
@@ -11,7 +15,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Label } from '@/components/ui/label';
 import { Tier } from '@/lib/types';
 
-interface MockUser {
+interface ManagedUser {
   id: string;
   firstName: string;
   lastName: string;
@@ -22,16 +26,10 @@ interface MockUser {
   totalReferrals: number;
 }
 
-const DEMO_USERS: MockUser[] = [
-  { id: '1', firstName: 'Chisom', lastName: 'Okafor', email: 'chisom@example.com', tier: 'silver', subscriptionStatus: 'active', createdAt: new Date(Date.now() - 90 * 864e5).toISOString(), totalReferrals: 17 },
-  { id: '2', firstName: 'Tunde', lastName: 'Adeyemi', email: 'tunde@example.com', tier: 'gold', subscriptionStatus: 'active', createdAt: new Date(Date.now() - 45 * 864e5).toISOString(), totalReferrals: 4 },
-  { id: '3', firstName: 'Amaka', lastName: 'Eze', email: 'amaka@example.com', tier: 'bronze', subscriptionStatus: 'active', createdAt: new Date(Date.now() - 30 * 864e5).toISOString(), totalReferrals: 1 },
-  { id: '4', firstName: 'Kabiru', lastName: 'Suleiman', email: 'kabiru@example.com', tier: 'free', subscriptionStatus: 'inactive', createdAt: new Date(Date.now() - 15 * 864e5).toISOString(), totalReferrals: 0 },
-  { id: '5', firstName: 'Blessing', lastName: 'Obi', email: 'blessing@example.com', tier: 'gold', subscriptionStatus: 'active', createdAt: new Date(Date.now() - 60 * 864e5).toISOString(), totalReferrals: 8 },
-  { id: '6', firstName: 'Emeka', lastName: 'Nwosu', email: 'emeka@example.com', tier: 'silver', subscriptionStatus: 'cancelled', createdAt: new Date(Date.now() - 120 * 864e5).toISOString(), totalReferrals: 3 },
-  { id: '7', firstName: 'Fatima', lastName: 'Bello', email: 'fatima@example.com', tier: 'free', subscriptionStatus: 'inactive', createdAt: new Date(Date.now() - 5 * 864e5).toISOString(), totalReferrals: 0 },
-  { id: '8', firstName: 'Olumide', lastName: 'Akinola', email: 'olumide@example.com', tier: 'bronze', subscriptionStatus: 'active', createdAt: new Date(Date.now() - 22 * 864e5).toISOString(), totalReferrals: 2 },
-];
+interface UserRecord {
+  id: string; first_name: string; last_name: string; email: string; tier: Tier;
+  subscription_status: string; created_at: string; total_referrals: number;
+}
 
 const TIER_COLOR: Record<string, string> = {
   free: 'bg-gray-100 text-gray-600',
@@ -48,44 +46,63 @@ const STATUS_COLOR: Record<string, string> = {
 
 export default function AdminUsers() {
   const { toast } = useToast();
-  const [users, setUsers] = useState(DEMO_USERS);
+  const { token, user, isAdmin } = useAuth();
+  const [page, setPage] = useState(1);
+  const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState('');
   const [tierFilter, setTierFilter] = useState<Tier | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
-  const [editUser, setEditUser] = useState<MockUser | null>(null);
+  const [editUser, setEditUser] = useState<ManagedUser | null>(null);
   const [newTier, setNewTier] = useState<Tier>('free');
 
-  const filtered = users.filter(u => {
-    const matchesSearch = !search ||
-      u.email.toLowerCase().includes(search.toLowerCase()) ||
-      `${u.firstName} ${u.lastName}`.toLowerCase().includes(search.toLowerCase());
-    const matchesTier = tierFilter === 'all' || u.tier === tierFilter;
-    const matchesStatus = statusFilter === 'all' || u.subscriptionStatus === statusFilter;
-    return matchesSearch && matchesTier && matchesStatus;
+  const filters = new URLSearchParams({ search, page: String(page) });
+  if (tierFilter !== 'all') filters.set('tier', tierFilter);
+  if (statusFilter !== 'all') filters.set('status', statusFilter);
+  const records = useQuery({
+    queryKey: ['admin-users', user?.id, filters.toString()], enabled: Boolean(token) && isAdmin,
+    queryFn: () => api.get<{ users: UserRecord[]; pagination: Pagination }>(`/admin/users?${filters}`, token),
   });
+  const filtered: ManagedUser[] = records.data?.users.map(row => ({
+    id: row.id, firstName: row.first_name || '', lastName: row.last_name || '',
+    email: row.email, tier: row.tier, subscriptionStatus: row.subscription_status,
+    createdAt: row.created_at, totalReferrals: row.total_referrals,
+  })) ?? [];
 
-  const openEdit = (user: MockUser) => {
+  const openEdit = (user: ManagedUser) => {
     setEditUser(user);
     setNewTier(user.tier);
   };
 
-  const saveTier = () => {
-    if (!editUser) return;
-    setUsers(prev => prev.map(u => u.id === editUser.id ? { ...u, tier: newTier, subscriptionStatus: newTier === 'free' ? 'inactive' : 'active' } : u));
-    setEditUser(null);
-    toast({ title: 'User tier updated', description: `${editUser.firstName}'s tier changed to ${newTier}.` });
+  const saveTier = async () => {
+    if (!editUser || saving) return;
+    setSaving(true);
+    try {
+      await api.put(`/admin/users/${editUser.id}/tier`, { tier: newTier }, token);
+      setEditUser(null);
+      await records.refetch();
+      toast({ title: 'User tier updated' });
+    } catch (error) {
+      toast({ title: 'Could not update tier', description: error.message, variant: 'destructive' });
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
     <AdminLayout title="User Management">
       <div className="space-y-4">
-        {/* Filters */}
+        {records.isError && <p role="alert">Users could not load. <button className="underline" onClick={() => void records.refetch()}>Retry</button></p>}
+        {records.isPending && <p role="status">Loading users…</p>}
+        {(page > 1 || page < (records.data?.pagination.totalPages ?? 0)) && <div className="flex gap-2">
+          <Button variant="outline" disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</Button>
+          <Button variant="outline" disabled={page >= (records.data?.pagination.totalPages ?? 0)} onClick={() => setPage(page + 1)}>Next</Button>
+        </div>}
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative flex-1 min-w-48">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input placeholder="Search by name or email..." value={search} onChange={e => setSearch(e.target.value)} className="pl-9 h-9" />
+            <Input placeholder="Search by name or email..." value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} className="pl-9 h-9" />
           </div>
-          <Select value={tierFilter} onValueChange={v => setTierFilter(v as Tier | 'all')}>
+          <Select value={tierFilter} onValueChange={v => { setTierFilter(v as Tier | 'all'); setPage(1); }}>
             <SelectTrigger className="w-36 h-9"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All Tiers</SelectItem>
@@ -94,7 +111,7 @@ export default function AdminUsers() {
               ))}
             </SelectContent>
           </Select>
-          <Select value={statusFilter} onValueChange={setStatusFilter}>
+          <Select value={statusFilter} onValueChange={value => { setStatusFilter(value); setPage(1); }}>
             <SelectTrigger className="w-36 h-9"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All Statuses</SelectItem>
@@ -187,7 +204,7 @@ export default function AdminUsers() {
           )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditUser(null)}>Cancel</Button>
-            <Button onClick={saveTier} className="bg-blue-600 hover:bg-blue-700">Save Change</Button>
+            <Button onClick={saveTier} disabled={saving} className="bg-blue-600 hover:bg-blue-700">Save Change</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -1,52 +1,26 @@
-import { useMemo, useState } from 'react';
-import { BookmarkX, Bookmark } from 'lucide-react';
-import { MOCK_ARTICLES } from '@/lib/mockData';
-import { useBookmarks } from '@/contexts/BookmarkContext';
-import DashboardLayout from '@/components/DashboardLayout';
-import ArticleFeed from '@/components/ArticleFeed';
-import { Button } from '@/components/ui/button';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import DashboardLayout from '@/components/DashboardLayout';
+import NewsCard from '@/components/NewsCard';
+import { NewsSkeleton } from '@/components/NewsResults';
+import { Button } from '@/components/ui/button';
+import { useBookmarkPage } from '@/contexts/BookmarkContext';
+import { toArticle } from '@/lib/news';
 
 export default function Bookmarks() {
-  const { bookmarks, toggleBookmark } = useBookmarks();
-
-  const bookmarkedArticles = useMemo(
-    () => MOCK_ARTICLES.filter(a => bookmarks.has(a.id)),
-    [bookmarks]
-  );
-
-  return (
-    <DashboardLayout title="My Bookmarks">
-      <div className="space-y-4">
-        {bookmarkedArticles.length > 0 && (
-          <div className="flex items-center justify-between">
-            <p className="text-sm text-muted-foreground">
-              {bookmarkedArticles.length} saved article{bookmarkedArticles.length !== 1 ? 's' : ''}
-            </p>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="text-red-600 hover:text-red-700 hover:bg-red-50 gap-1.5 text-xs"
-              onClick={() => bookmarkedArticles.forEach(a => toggleBookmark(a.id))}
-            >
-              <BookmarkX className="h-3.5 w-3.5" /> Clear All
-            </Button>
-          </div>
-        )}
-
-        {bookmarkedArticles.length === 0 ? (
-          <div className="text-center py-16 text-muted-foreground">
-            <Bookmark className="h-12 w-12 mx-auto mb-3 opacity-20" />
-            <p className="text-lg font-medium">No bookmarks yet</p>
-            <p className="text-sm mb-4">Save articles while reading to find them here</p>
-            <Button asChild className="bg-blue-600 hover:bg-blue-700">
-              <Link to="/">Browse Articles</Link>
-            </Button>
-          </div>
-        ) : (
-          <ArticleFeed articles={bookmarkedArticles} showFilters={false} />
-        )}
-      </div>
-    </DashboardLayout>
-  );
+  const [page, setPage] = useState(1);
+  const bookmarks = useBookmarkPage(page);
+  const rows = bookmarks.data?.bookmarks ?? [];
+  return <DashboardLayout title="Saved articles">
+    {bookmarks.isPending ? <NewsSkeleton /> : bookmarks.isError ? <div className="news-message" role="alert">
+      <p>Saved articles could not load.</p><Button variant="outline" onClick={() => void bookmarks.refetch()}>Retry</Button>
+    </div> : <>
+      {rows.length ? <div className="news-grid">{rows.map(row => <NewsCard key={row.id} article={toArticle(row)} />)}</div>
+        : <div className="news-message">{page === 1 ? <>No saved articles yet. <Link to="/">Browse the news</Link></> : 'No articles on this page.'}</div>}
+      {(page > 1 || page < (bookmarks.data?.pagination.totalPages ?? 0)) && <div className="news-more space-x-2">
+        <Button variant="outline" disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</Button>
+        <Button variant="outline" disabled={page >= bookmarks.data.pagination.totalPages} onClick={() => setPage(page + 1)}>Next</Button>
+      </div>}
+    </>}
+  </DashboardLayout>;
 }

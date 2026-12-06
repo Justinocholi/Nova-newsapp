@@ -5,7 +5,6 @@ import { useAuth } from '@/contexts/AuthContext';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Checkbox } from '@/components/ui/checkbox';
 import { useToast } from '@/hooks/use-toast';
 import Header from '@/components/Header';
 import { cn } from '@/lib/utils';
@@ -59,7 +58,6 @@ export default function Register() {
     referralCode: refCode,
   });
   const [showPassword, setShowPassword] = useState(false);
-  const [agreed, setAgreed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -79,17 +77,13 @@ export default function Register() {
       setError('Password does not meet the requirements.');
       return;
     }
-    if (!agreed) {
-      setError('Please agree to the terms and privacy policy.');
-      return;
-    }
     setLoading(true);
     try {
       await register(formData);
       toast({ title: 'Account created!', description: 'Welcome to Nova News. Start reading for free!' });
       navigate('/');
     } catch (err) {
-      setError('Registration failed. This email may already be in use.');
+      setError(err instanceof Error ? err.message : 'Registration failed.');
     } finally {
       setLoading(false);
     }
@@ -164,6 +158,7 @@ export default function Register() {
                   />
                   <button
                     type="button"
+                    aria-label={showPassword ? "Hide password" : "Show password"}
                     onClick={() => setShowPassword(!showPassword)}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                   >
@@ -184,21 +179,6 @@ export default function Register() {
                 />
               </div>
 
-              <div className="flex items-start gap-2">
-                <Checkbox
-                  id="terms"
-                  checked={agreed}
-                  onCheckedChange={c => setAgreed(Boolean(c))}
-                  className="mt-0.5"
-                />
-                <Label htmlFor="terms" className="font-normal text-sm cursor-pointer leading-snug">
-                  I agree to Nova News{' '}
-                  <Link to="#" className="text-blue-600 hover:underline">Terms of Service</Link>
-                  {' '}and{' '}
-                  <Link to="#" className="text-blue-600 hover:underline">Privacy Policy</Link>
-                </Label>
-              </div>
-
               {error && (
                 <p className="text-sm text-red-600 bg-red-50 dark:bg-red-900/20 rounded-lg px-3 py-2">{error}</p>
               )}
@@ -206,7 +186,7 @@ export default function Register() {
               <Button
                 type="submit"
                 className="w-full bg-blue-600 hover:bg-blue-700"
-                disabled={loading || !agreed}
+                disabled={loading}
               >
                 {loading && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
                 Create Account

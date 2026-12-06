@@ -14,9 +14,14 @@ const articleRoutes = require('./routes/articles');
 const subscriptionRoutes = require('./routes/subscriptions');
 const adminRoutes = require('./routes/admin');
 const webhookRoutes = require('./routes/webhooks');
+const { router: newsRoutes } = require('./routes/news');
+const newsAccountRoutes = require('./routes/news-account');
+const { router: seoRoutes, serveFrontend } = require('./news/seo');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+const proxyHops = Number(process.env.TRUST_PROXY_HOPS || 0);
+if (Number.isInteger(proxyHops) && proxyHops > 0) app.set('trust proxy', proxyHops);
 
 // ─── Security Middleware ────────────────────────────────────────────────────
 
@@ -100,13 +105,17 @@ app.get('/health', (req, res) => {
 
 // ─── API Routes ─────────────────────────────────────────────────────────────
 
-app.use('/api/auth', loginLimiter); // apply strict limiter to entire auth namespace
-app.use('/api/auth', authRoutes);
+app.use(['/api/auth/login', '/api/auth/register', '/api/auth/forgot-password', '/api/auth/reset-password'], loginLimiter);
+app.use('/api/auth', (_, res, next) => { res.set('Cache-Control', 'no-store'); next(); }, authRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/articles', articleRoutes);
 app.use('/api/subscriptions', subscriptionRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/webhooks', webhookRoutes);
+app.use('/api/news', newsRoutes);
+app.use('/api/news-account', newsAccountRoutes);
+app.use(seoRoutes);
+serveFrontend(app);
 
 // ─── 404 Handler ────────────────────────────────────────────────────────────
 
@@ -146,8 +155,9 @@ app.use((err, req, res, next) => {
 
 // ─── Start Server ───────────────────────────────────────────────────────────
 
-app.listen(PORT, () => {
+const server = app.listen(Number(PORT), () => {
   console.log(`Nova News API running on port ${PORT} [${process.env.NODE_ENV || 'development'}]`);
 });
 
-module.exports = app; // exported for testing
+module.exports = app;
+module.exports.server = server;

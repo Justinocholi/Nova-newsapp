@@ -7,7 +7,6 @@ const { authenticate } = require('../middleware/auth');
 const router = express.Router();
 
 // Lazily initialise Stripe only if the key is set.
-// Routes fall back to mock behaviour when no key is configured.
 let stripeClient = null;
 function getStripe() {
   if (!stripeClient && process.env.STRIPE_SECRET_KEY) {
@@ -18,9 +17,9 @@ function getStripe() {
 
 // Map tier names to Stripe Price IDs (set these in your env or replace with real IDs)
 const STRIPE_PRICE_IDS = {
-  bronze: process.env.STRIPE_PRICE_BRONZE || 'price_bronze_monthly',
-  silver: process.env.STRIPE_PRICE_SILVER || 'price_silver_monthly',
-  gold:   process.env.STRIPE_PRICE_GOLD   || 'price_gold_monthly',
+  bronze: process.env.STRIPE_PRICE_BRONZE,
+  silver: process.env.STRIPE_PRICE_SILVER,
+  gold:   process.env.STRIPE_PRICE_GOLD  ,
 };
 
 // ─── GET /api/subscriptions/tiers ────────────────────────────────────────────
@@ -30,7 +29,7 @@ router.get('/tiers', async (req, res) => {
     const { rows: tiers } = await pool.query(
       'SELECT * FROM tier_pricing ORDER BY price_naira ASC'
     );
-    return res.status(200).json({ tiers });
+    return res.status(200).json({ tiers, checkoutAvailable: Boolean(process.env.STRIPE_SECRET_KEY && Object.values(STRIPE_PRICE_IDS).every(Boolean)) });
   } catch (err) {
     console.error('[GET /subscriptions/tiers]', err.message);
     return res.status(500).json({ error: 'Could not retrieve subscription tiers.' });
@@ -39,7 +38,7 @@ router.get('/tiers', async (req, res) => {
 
 // ─── POST /api/subscriptions/checkout ────────────────────────────────────────
 
-router.post('/checkout', authenticate, async (req, res) => {
+router.post(['/checkout', '/upgrade'], authenticate, async (req, res) => {
   try {
     const { tier } = req.body;
 
@@ -53,17 +52,8 @@ router.post('/checkout', authenticate, async (req, res) => {
     const stripe = getStripe();
     const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
 
-    if (!stripe) {
-      // ── Mock checkout — Stripe not configured ────────────────────────────
-      console.warn('[subscriptions/checkout] STRIPE_SECRET_KEY not set — returning mock checkout URL.');
-
-      const mockUrl = `${frontendUrl}/checkout/mock?tier=${tier}&user=${req.user.id}&mock=true`;
-
-      return res.status(200).json({
-        checkoutUrl: mockUrl,
-        mock: true,
-        message: 'Stripe is not configured. This is a mock checkout URL.',
-      });
+    if (!stripe || !STRIPE_PRICE_IDS[tier]) {
+      return res.status(503).json({ error: 'Online checkout is currently unavailable.' });
     }
 
     // ── Real Stripe Checkout Session ─────────────────────────────────────
@@ -83,8 +73,8 @@ router.post('/checkout', authenticate, async (req, res) => {
           quantity: 1,
         },
       ],
-      success_url: `${frontendUrl}/subscription/success?session_id={CHECKOUT_SESSION_ID}&tier=${tier}`,
-      cancel_url:  `${frontendUrl}/subscription/cancelled`,
+      success_url: `${frontendUrl}/dashboard/subscription?checkout=success`,
+      cancel_url:  `${frontendUrl}/dashboard/subscription?checkout=cancelled`,
       metadata: {
         user_id: req.user.id,
         tier,
@@ -101,72 +91,6 @@ router.post('/checkout', authenticate, async (req, res) => {
     }
 
     return res.status(500).json({ error: 'Could not create checkout session.' });
-  }
-});
-
-// ─── POST /api/subscriptions/upgrade ─────────────────────────────────────────
-
-router.post('/upgrade', authenticate, async (req, res) => {
-  try {
-    const { tier } = req.body;
-
-    const validTiers = ['bronze', 'silver', 'gold'];
-    if (!tier || !validTiers.includes(tier)) {
-      return res.status(400).json({
-        error: `Invalid tier. Must be one of: ${validTiers.join(', ')}`,
-      });
-    }
-
-    // Fetch tier pricing
-    const { rows: [pricing] } = await pool.query(
-      'SELECT * FROM tier_pricing WHERE tier = $1',
-      [tier]
-    );
-    if (!pricing) {
-      return res.status(404).json({ error: 'Tier pricing not found.' });
-    }
-
-    const result = await pool.withTransaction(async (client) => {
-      // Cancel any existing active subscription
-      await client.query(`
-        UPDATE subscriptions
-        SET status = 'cancelled', updated_at = NOW()
-        WHERE user_id = $1 AND status = 'active'
-      `, [req.user.id]);
-
-      // Calculate new subscription period (30 days for monthly)
-      const startDate = new Date();
-      const endDate   = new Date(startDate);
-      endDate.setDate(endDate.getDate() + 30);
-
-      // Create new subscription record
-      const { rows: [subscription] } = await client.query(`
-        INSERT INTO subscriptions
-          (user_id, tier, status, start_date, end_date, renewal_date, auto_renew)
-        VALUES ($1, $2, 'active', $3, $4, $4, TRUE)
-        RETURNING *
-      `, [req.user.id, tier, startDate, endDate]);
-
-      // Update user tier and status
-      await client.query(`
-        UPDATE users
-        SET tier                  = $1,
-            subscription_status   = 'active',
-            subscription_end_date = $2,
-            updated_at            = NOW()
-        WHERE id = $3
-      `, [tier, endDate, req.user.id]);
-
-      return subscription;
-    });
-
-    return res.status(200).json({
-      message: `Successfully upgraded to ${tier} plan.`,
-      subscription: result,
-    });
-  } catch (err) {
-    console.error('[POST /subscriptions/upgrade]', err.message);
-    return res.status(500).json({ error: 'Could not upgrade subscription.' });
   }
 });
 
@@ -187,12 +111,15 @@ router.post('/cancel', authenticate, async (req, res) => {
 
     // Cancel on Stripe if we have a subscription ID
     const stripe = getStripe();
+    if (subscription.stripe_subscription_id && !stripe) {
+      return res.status(503).json({ error: 'The payment gateway is not configured.' });
+    }
     if (stripe && subscription.stripe_subscription_id) {
       try {
         await stripe.subscriptions.cancel(subscription.stripe_subscription_id);
       } catch (stripeErr) {
         console.error('[subscriptions/cancel] Stripe cancel error:', stripeErr.message);
-        // Continue with local cancellation even if Stripe fails
+        return res.status(502).json({ error: 'The payment gateway could not cancel the subscription.' });
       }
     }
 

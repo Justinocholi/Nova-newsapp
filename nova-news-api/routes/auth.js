@@ -4,6 +4,7 @@ const express = require('express');
 const bcrypt  = require('bcryptjs');
 const jwt     = require('jsonwebtoken');
 const crypto  = require('crypto');
+const { parse } = require('cookie');
 const pool    = require('../db/pool');
 
 const router = express.Router();
@@ -46,24 +47,24 @@ function validatePassword(password) {
 /** Creates a short-lived (15 min) access token. */
 function signAccessToken(user) {
   return jwt.sign(
-    { id: user.id, email: user.email, tier: user.tier, role: user.role },
+    { id: user.id, email: user.email, tier: user.tier, role: user.role, subscription_status: user.subscription_status },
     process.env.JWT_SECRET,
     { expiresIn: '15m' }
   );
 }
 
 /** Creates a long-lived (7 day) refresh token. */
-function signRefreshToken(user) {
-  return jwt.sign(
-    { id: user.id },
-    process.env.JWT_REFRESH_SECRET,
-    { expiresIn: '7d' }
-  );
+async function issueRefreshToken(user) {
+  const id = crypto.randomUUID();
+  const token = jwt.sign({ id: user.id }, process.env.JWT_REFRESH_SECRET, { expiresIn: '7d', jwtid: id });
+  await pool.query("INSERT INTO auth_sessions (id, user_id, expires_at) VALUES ($1, $2, now() + interval '7 days')", [id, user.id]);
+  return token;
 }
 
 /** Sends the refresh token as an httpOnly cookie. */
 function setRefreshCookie(res, token) {
   res.cookie('refreshToken', token, {
+    path: '/api/auth',
     httpOnly: true,
     secure: process.env.NODE_ENV === 'production',
     sameSite: 'strict',
@@ -75,7 +76,10 @@ function setRefreshCookie(res, token) {
 
 router.post('/register', async (req, res) => {
   try {
-    const { email, password, first_name, last_name, phone, referral_code: usedReferralCode } = req.body;
+    const { email, password, first_name, last_name, phone, referral_code: usedReferralCode } = req.body || {};
+    if ([first_name, last_name, phone, usedReferralCode].some(value => value != null && (typeof value !== 'string' || value.length > 100))) {
+      return res.status(400).json({ error: 'Invalid registration details.' });
+    }
 
     // — Input validation —
     if (!email || typeof email !== 'string') {
@@ -151,7 +155,7 @@ router.post('/register', async (req, res) => {
 
     // — Issue tokens —
     const accessToken  = signAccessToken(newUser);
-    const refreshToken = signRefreshToken(newUser);
+    const refreshToken = await issueRefreshToken(newUser);
     setRefreshCookie(res, refreshToken);
 
     return res.status(201).json({
@@ -181,7 +185,7 @@ router.post('/login', async (req, res) => {
   try {
     const { email, password } = req.body;
 
-    if (!email || !password) {
+    if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) {
       return res.status(400).json({ error: 'Email and password are required.' });
     }
 
@@ -207,7 +211,7 @@ router.post('/login', async (req, res) => {
     }
 
     const accessToken  = signAccessToken(user);
-    const refreshToken = signRefreshToken(user);
+    const refreshToken = await issueRefreshToken(user);
     setRefreshCookie(res, refreshToken);
 
     return res.status(200).json({
@@ -234,7 +238,7 @@ router.post('/login', async (req, res) => {
 
 router.post('/refresh-token', async (req, res) => {
   try {
-    const token = req.cookies && req.cookies.refreshToken;
+    const token = parse(req.headers.cookie || '').refreshToken;
 
     if (!token) {
       return res.status(401).json({ error: 'No refresh token found. Please log in again.' });
@@ -247,11 +251,12 @@ router.post('/refresh-token', async (req, res) => {
       return res.status(401).json({ error: 'Refresh token is invalid or expired. Please log in again.' });
     }
 
-    // Fetch fresh user data in case tier/role changed since the token was issued
-    const { rows: [user] } = await pool.query(
-      'SELECT id, email, tier, role FROM users WHERE id = $1 AND deleted_at IS NULL',
-      [payload.id]
-    );
+    if (!payload.jti) return res.status(401).json({ error: 'Sign in again to renew your session.' });
+    const { rows: [user] } = await pool.query(`
+      SELECT u.id, u.email, u.tier, u.role, u.subscription_status FROM users u
+      JOIN auth_sessions s ON s.user_id = u.id
+      WHERE u.id = $1 AND u.deleted_at IS NULL AND s.id = $2 AND s.expires_at > now()
+    `, [payload.id, payload.jti]);
 
     if (!user) {
       return res.status(401).json({ error: 'User not found. Please log in again.' });
@@ -270,9 +275,12 @@ router.post('/refresh-token', async (req, res) => {
 
 router.post('/forgot-password', async (req, res) => {
   try {
-    const { email } = req.body;
+    const { email } = req.body || {};
+    if (!process.env.SENDGRID_API_KEY || !process.env.SENDGRID_FROM_EMAIL || !process.env.FRONTEND_URL) {
+      return res.status(503).json({ error: 'Password reset email is currently unavailable.' });
+    }
 
-    if (!email) {
+    if (typeof email !== 'string' || !email || email.length > 254) {
       return res.status(400).json({ error: 'Email is required.' });
     }
 
@@ -308,9 +316,20 @@ router.post('/forgot-password', async (req, res) => {
     // Construct the reset link
     const resetLink = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/reset-password?token=${resetToken}`;
 
-    // Log to console (no actual email sending required per spec)
-    console.log('[forgot-password] Password reset link for', user.email, '→', resetLink);
-    console.log('[forgot-password] Token expires at:', resetExpires.toISOString());
+    const delivery = await fetch('https://api.sendgrid.com/v3/mail/send', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
+      headers: { Authorization: 'Bearer ' + process.env.SENDGRID_API_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        personalizations: [{ to: [{ email: user.email }] }],
+        from: { email: process.env.SENDGRID_FROM_EMAIL },
+        subject: 'Reset your Nova News password',
+        content: [{ type: 'text/plain', value: 'Reset your password using this link within one hour: ' + resetLink }],
+      }),
+    }).catch(() => null);
+    if (!delivery?.ok) {
+      console.error('[password-reset] Email delivery failed', delivery?.status || 'network');
+      await delivery?.body?.cancel();
+    }
 
     return res.status(200).json({ message: successMessage });
   } catch (err) {
@@ -323,9 +342,9 @@ router.post('/forgot-password', async (req, res) => {
 
 router.post('/reset-password', async (req, res) => {
   try {
-    const { token, password } = req.body;
+    const { token, password } = req.body || {};
 
-    if (!token || !password) {
+    if (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token) || !password) {
       return res.status(400).json({ error: 'Token and new password are required.' });
     }
 
@@ -335,27 +354,18 @@ router.post('/reset-password', async (req, res) => {
     // Hash the incoming token to compare with the stored hash
     const hashedToken = crypto.createHash('sha256').update(token).digest('hex');
 
-    const { rows: [user] } = await pool.query(`
-      SELECT id FROM users
-      WHERE password_reset_token   = $1
-        AND password_reset_expires > NOW()
-        AND deleted_at IS NULL
-    `, [hashedToken]);
-
-    if (!user) {
-      return res.status(400).json({ error: 'Password reset token is invalid or has expired.' });
-    }
-
     const password_hash = await bcrypt.hash(password, 12);
-
-    await pool.query(`
-      UPDATE users
-      SET password_hash          = $1,
-          password_reset_token   = NULL,
-          password_reset_expires = NULL,
-          updated_at             = NOW()
-      WHERE id = $2
-    `, [password_hash, user.id]);
+    const changed = await pool.withTransaction(async client => {
+      const { rows: [user] } = await client.query(`
+        UPDATE users SET password_hash = $1, password_reset_token = NULL, password_reset_expires = NULL, updated_at = now()
+        WHERE password_reset_token = $2 AND password_reset_expires > now() AND deleted_at IS NULL
+        RETURNING id
+      `, [password_hash, hashedToken]);
+      if (!user) return false;
+      await client.query('DELETE FROM auth_sessions WHERE user_id = $1', [user.id]);
+      return true;
+    });
+    if (!changed) return res.status(400).json({ error: 'Password reset token is invalid or has expired.' });
 
     return res.status(200).json({ message: 'Password has been reset successfully. Please log in.' });
   } catch (err) {
@@ -366,13 +376,25 @@ router.post('/reset-password', async (req, res) => {
 
 // ─── POST /api/auth/logout ────────────────────────────────────────────────────
 
-router.post('/logout', (req, res) => {
-  res.clearCookie('refreshToken', {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'strict',
-  });
-  return res.status(200).json({ message: 'Logged out successfully.' });
+router.post('/logout', async (req, res, next) => {
+  const token = parse(req.headers.cookie || '').refreshToken;
+  let payload;
+  if (token) {
+    try {
+      payload = jwt.verify(token, process.env.JWT_REFRESH_SECRET);
+    } catch {
+      // The client should still clear an expired or invalid cookie.
+    }
+  }
+  try {
+    if (payload?.jti) await pool.query('DELETE FROM auth_sessions WHERE id = $1 AND user_id = $2', [payload.jti, payload.id]);
+    const options = { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict' };
+    res.clearCookie('refreshToken', { ...options, path: '/api/auth' });
+    res.clearCookie('refreshToken', { ...options, path: '/' });
+    return res.status(200).json({ message: 'Logged out successfully.' });
+  } catch (error) {
+    next(error);
+  }
 });
 
 module.exports = router;

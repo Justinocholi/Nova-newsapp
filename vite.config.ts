@@ -8,6 +8,10 @@ export default defineConfig(({ mode }) => ({
   server: {
     host: "::",
     port: 8080,
+    proxy: {
+      '/api': process.env.NOVA_API_TARGET || 'http://127.0.0.1:5000',
+      '/sitemap.xml': process.env.NOVA_API_TARGET || 'http://127.0.0.1:5000',
+    },
   },
   plugins: [
     react(),

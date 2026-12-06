@@ -236,10 +236,10 @@ router.post('/change-password', async (req, res) => {
 
     const newHash = await bcrypt.hash(new_password, 12);
 
-    await pool.query(
-      'UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2',
-      [newHash, req.user.id]
-    );
+    await pool.withTransaction(async client => {
+      await client.query('UPDATE users SET password_hash = $1, updated_at = now() WHERE id = $2', [newHash, req.user.id]);
+      await client.query('DELETE FROM auth_sessions WHERE user_id = $1', [req.user.id]);
+    });
 
     return res.status(200).json({ message: 'Password changed successfully.' });
   } catch (err) {
@@ -250,6 +250,17 @@ router.post('/change-password', async (req, res) => {
 
 // ─── GET /api/users/bookmarks ─────────────────────────────────────────────────
 
+router.get('/bookmark-ids', async (req, res, next) => {
+  try {
+    const { rows } = await pool.query(
+      'SELECT article_id FROM bookmarks WHERE user_id = $1', [req.user.id]
+    );
+    res.set('Cache-Control', 'no-store').json({ ids: rows.map(row => row.article_id) });
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.get('/bookmarks', async (req, res) => {
   try {
     const page   = Math.max(1, parseInt(req.query.page  || '1', 10));
@@ -258,7 +269,7 @@ router.get('/bookmarks', async (req, res) => {
 
     const { rows } = await pool.query(`
       SELECT b.id AS bookmark_id, b.created_at AS bookmarked_at,
-             a.id, a.title, a.slug, a.excerpt, a.image_url,
+             a.id, a.title, a.slug, a.excerpt, a.image_url, a.source, a.source_url, a.story_id,
              a.category, a.state, a.is_premium, a.is_breaking,
              a.view_count, a.published_at
       FROM bookmarks b
@@ -362,7 +373,7 @@ router.get('/reading-history', async (req, res) => {
 
     const { rows } = await pool.query(`
       SELECT rh.id AS history_id, rh.read_at, rh.read_duration_seconds,
-             a.id, a.title, a.slug, a.excerpt, a.image_url,
+             a.id, a.title, a.slug, a.excerpt, a.image_url, a.source, a.source_url, a.story_id,
              a.category, a.state, a.is_premium, a.published_at
       FROM reading_history rh
       JOIN articles a ON a.id = rh.article_id

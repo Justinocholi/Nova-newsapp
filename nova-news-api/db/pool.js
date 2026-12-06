@@ -14,7 +14,7 @@ const pool = new Pool({
   idleTimeoutMillis: 30000, // close idle clients after 30 seconds
   connectionTimeoutMillis: 5000, // return an error after 5 seconds if connection cannot be made
   ssl: process.env.NODE_ENV === 'production'
-    ? { rejectUnauthorized: false } // needed for managed Postgres (e.g. Render, Railway)
+    ? { rejectUnauthorized: true }
     : false,
 });
 

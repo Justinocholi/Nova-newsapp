@@ -1,5 +1,5 @@
 import { Link, useLocation, Navigate } from 'react-router-dom';
-import { User, CreditCard, Bookmark, Clock, Users, LayoutDashboard, ChevronRight, Receipt } from 'lucide-react';
+import { User, CreditCard, Bookmark, Clock, Users, LayoutDashboard, ChevronRight, Receipt, Bell, SlidersHorizontal } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import Header from './Header';
 import Footer from './Footer';
@@ -9,6 +9,8 @@ import { cn } from '@/lib/utils';
 const NAV_ITEMS = [
   { href: '/dashboard', label: 'Overview', icon: LayoutDashboard, exact: true },
   { href: '/dashboard/profile', label: 'Profile', icon: User },
+  { href: '/dashboard/interests', label: 'News interests', icon: SlidersHorizontal },
+  { href: '/dashboard/alerts', label: 'News alerts', icon: Bell },
   { href: '/dashboard/subscription', label: 'Subscription', icon: CreditCard },
   { href: '/dashboard/billing', label: 'Billing', icon: Receipt },
   { href: '/dashboard/bookmarks', label: 'Bookmarks', icon: Bookmark },

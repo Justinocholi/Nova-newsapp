@@ -1,6 +1,7 @@
 'use strict';
 
 const express  = require('express');
+const { CATEGORIES, canonicalUrl } = require('../news/model');
 const pool     = require('../db/pool');
 const { authenticate }  = require('../middleware/auth');
 const adminAuth         = require('../middleware/adminAuth');
@@ -46,7 +47,12 @@ router.post('/articles', async (req, res) => {
       return res.status(400).json({ error: 'Content is required and must be at least 10 characters.' });
     }
 
-    const validCategories = ['politics', 'tech', 'sports', 'business', 'entertainment'];
+    if ((source_url && !canonicalUrl(source_url)) || (image_url && !canonicalUrl(image_url)) ||
+        (source != null && (typeof source !== 'string' || source.length > 255))) {
+      return res.status(400).json({ error: 'Use valid public HTTPS source and image links.' });
+    }
+
+    const validCategories = CATEGORIES;
     const validStates     = ['lagos', 'kano', 'abuja', 'rivers', 'national'];
 
     if (!category || !validCategories.includes(category)) {
@@ -152,7 +158,7 @@ router.get('/articles', async (req, res) => {
     const { rows: articles } = await pool.query(`
       SELECT a.id, a.title, a.slug, a.excerpt, a.image_url,
              a.category, a.state, a.is_premium, a.is_breaking,
-             a.view_count, a.published_at, a.created_at, a.updated_at, a.source,
+             a.view_count, a.published_at, a.created_at, a.updated_at, a.source, a.source_url, a.is_editors_pick,
              u.first_name AS author_first_name, u.last_name AS author_last_name
       FROM articles a
       LEFT JOIN users u ON u.id = a.author_id
@@ -178,6 +184,18 @@ router.get('/articles', async (req, res) => {
 
 // ─── PUT /api/admin/articles/:id ─────────────────────────────────────────────
 
+router.get('/articles/:id', async (req, res, next) => {
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid article ID.' });
+  }
+  try {
+    const { rows: [article] } = await pool.query('SELECT * FROM articles WHERE id = $1 AND deleted_at IS NULL', [req.params.id]);
+    return article ? res.json({ article }) : res.status(404).json({ error: 'Article not found.' });
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.put('/articles/:id', async (req, res) => {
   try {
     const { id } = req.params;
@@ -195,7 +213,12 @@ router.put('/articles/:id', async (req, res) => {
       return res.status(404).json({ error: 'Article not found.' });
     }
 
-    const validCategories = ['politics', 'tech', 'sports', 'business', 'entertainment'];
+    if ((source_url && !canonicalUrl(source_url)) || (image_url && !canonicalUrl(image_url)) ||
+        (source != null && (typeof source !== 'string' || source.length > 255))) {
+      return res.status(400).json({ error: 'Use valid public HTTPS source and image links.' });
+    }
+
+    const validCategories = CATEGORIES;
     const validStates     = ['lagos', 'kano', 'abuja', 'rivers', 'national'];
 
     if (category && !validCategories.includes(category)) {
@@ -260,6 +283,22 @@ router.put('/articles/:id', async (req, res) => {
 });
 
 // ─── DELETE /api/admin/articles/:id (soft delete) ────────────────────────────
+
+router.put('/articles/:id/editors-pick', async (req, res, next) => {
+  const { selected } = req.body || {};
+  if (typeof selected !== 'boolean' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid editor selection.' });
+  }
+  try {
+    const { rows: [article] } = await pool.query(
+      'UPDATE articles SET is_editors_pick = $2 WHERE id = $1 AND deleted_at IS NULL RETURNING id, is_editors_pick',
+      [req.params.id, selected]
+    );
+    return article ? res.json({ article }) : res.status(404).json({ error: 'Article not found.' });
+  } catch (error) {
+    next(error);
+  }
+});
 
 router.delete('/articles/:id', async (req, res) => {
   try {

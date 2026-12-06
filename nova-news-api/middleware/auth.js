@@ -30,6 +30,7 @@ function authenticate(req, res, next) {
       email: payload.email,
       tier:  payload.tier,
       role:  payload.role,
+      subscription_status: payload.subscription_status,
     };
 
     next();
@@ -74,6 +75,7 @@ function optionalAuthenticate(req, res, next) {
       email: payload.email,
       tier:  payload.tier,
       role:  payload.role,
+      subscription_status: payload.subscription_status,
     };
   } catch {
     // Token present but invalid/expired — treat as unauthenticated

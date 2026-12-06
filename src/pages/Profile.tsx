@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Loader2, Camera, Trash2 } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import DashboardLayout from '@/components/DashboardLayout';
 import { Button } from '@/components/ui/button';
@@ -10,17 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { useToast } from '@/hooks/use-toast';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from '@/components/ui/alert-dialog';
+import { api } from '@/lib/api';
 
 const profileSchema = z.object({
   firstName: z.string().min(1, 'First name is required'),
@@ -44,7 +34,7 @@ type ProfileForm = z.infer<typeof profileSchema>;
 type PasswordForm = z.infer<typeof passwordSchema>;
 
 export default function Profile() {
-  const { user, updateUser, logout } = useAuth();
+  const { user, token, refreshProfile } = useAuth();
   const { toast } = useToast();
   const [savingProfile, setSavingProfile] = useState(false);
   const [savingPassword, setSavingPassword] = useState(false);
@@ -56,51 +46,40 @@ export default function Profile() {
 
   const passwordForm = useForm<PasswordForm>({ resolver: zodResolver(passwordSchema) });
 
+  const { reset } = profileForm;
+  useEffect(() => {
+    reset({ firstName: user?.firstName ?? '', lastName: user?.lastName ?? '', phone: user?.phone ?? '' });
+  }, [reset, user?.firstName, user?.lastName, user?.phone]);
+
   const onSaveProfile = async (data: ProfileForm) => {
     setSavingProfile(true);
-    await new Promise(r => setTimeout(r, 800));
-    updateUser(data);
-    setSavingProfile(false);
-    toast({ title: 'Profile updated', description: 'Your profile has been saved.' });
+    try {
+      await api.put('/users/profile', { first_name: data.firstName, last_name: data.lastName, phone: data.phone || null }, token);
+      await refreshProfile();
+      toast({ title: 'Profile updated' });
+    } catch (error) {
+      toast({ title: 'Profile update failed', description: error.message, variant: 'destructive' });
+    } finally {
+      setSavingProfile(false);
+    }
   };
 
-  const onChangePassword = async (_data: PasswordForm) => {
+  const onChangePassword = async (data: PasswordForm) => {
     setSavingPassword(true);
-    await new Promise(r => setTimeout(r, 1000));
-    setSavingPassword(false);
-    passwordForm.reset();
-    toast({ title: 'Password changed', description: 'Your password has been updated successfully.' });
+    try {
+      await api.post('/users/change-password', { old_password: data.currentPassword, new_password: data.newPassword }, token);
+      passwordForm.reset();
+      toast({ title: 'Password changed' });
+    } catch (error) {
+      toast({ title: 'Password change failed', description: error.message, variant: 'destructive' });
+    } finally {
+      setSavingPassword(false);
+    }
   };
 
   return (
     <DashboardLayout title="My Profile">
       <div className="space-y-6">
-        {/* Avatar */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Profile Picture</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="flex items-center gap-4">
-              <div className="relative">
-                <div className="w-16 h-16 rounded-full bg-blue-100 dark:bg-blue-900/40 flex items-center justify-center text-2xl font-bold text-blue-700">
-                  {user?.firstName[0]}{user?.lastName[0]}
-                </div>
-                <button className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-blue-600 text-white flex items-center justify-center hover:bg-blue-700">
-                  <Camera className="h-3 w-3" />
-                </button>
-              </div>
-              <div>
-                <p className="font-medium">{user?.firstName} {user?.lastName}</p>
-                <p className="text-sm text-muted-foreground">{user?.email}</p>
-                <Button variant="outline" size="sm" className="mt-2 text-xs h-7">
-                  Upload Photo
-                </Button>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
         {/* Personal Info */}
         <Card>
           <CardHeader>
@@ -173,41 +152,6 @@ export default function Profile() {
           </CardContent>
         </Card>
 
-        {/* Danger Zone */}
-        <Card className="border-red-200 dark:border-red-900/50">
-          <CardHeader>
-            <CardTitle className="text-base text-red-600">Danger Zone</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="font-medium text-sm">Delete Account</p>
-                <p className="text-xs text-muted-foreground">Permanently delete your account and all data. This cannot be undone.</p>
-              </div>
-              <AlertDialog>
-                <AlertDialogTrigger asChild>
-                  <Button variant="destructive" size="sm" className="gap-2">
-                    <Trash2 className="h-3.5 w-3.5" /> Delete
-                  </Button>
-                </AlertDialogTrigger>
-                <AlertDialogContent>
-                  <AlertDialogHeader>
-                    <AlertDialogTitle>Delete your account?</AlertDialogTitle>
-                    <AlertDialogDescription>
-                      This will permanently delete your account, cancel any active subscription, and remove all your data. This action cannot be undone.
-                    </AlertDialogDescription>
-                  </AlertDialogHeader>
-                  <AlertDialogFooter>
-                    <AlertDialogCancel>Cancel</AlertDialogCancel>
-                    <AlertDialogAction onClick={logout} className="bg-red-600 hover:bg-red-700">
-                      Yes, Delete My Account
-                    </AlertDialogAction>
-                  </AlertDialogFooter>
-                </AlertDialogContent>
-              </AlertDialog>
-            </div>
-          </CardContent>
-        </Card>
       </div>
     </DashboardLayout>
   );

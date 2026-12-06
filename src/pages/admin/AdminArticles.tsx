@@ -1,7 +1,10 @@
 import { useState } from 'react';
 import { Plus, Search, Edit2, Trash2, Star, Eye, Lock } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
-import { MOCK_ARTICLES } from '@/lib/mockData';
+import { useQuery } from '@tanstack/react-query';
+import { useAuth } from '@/contexts/AuthContext';
+import { api } from '@/lib/api';
+import { categories, toArticle, type NewsRow, type Pagination } from '@/lib/news';
 import { Article, Category, State } from '@/lib/types';
 import AdminLayout from '@/components/AdminLayout';
 import { Button } from '@/components/ui/button';
@@ -25,7 +28,9 @@ const CATEGORY_COLORS: Record<string, string> = {
 
 export default function AdminArticles() {
   const { toast } = useToast();
-  const [articles, setArticles] = useState(MOCK_ARTICLES);
+  const { user, token, isAdmin } = useAuth();
+  const [page, setPage] = useState(1);
+  const [busy, setBusy] = useState(false);
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<Category | 'all'>('all');
   const [createOpen, setCreateOpen] = useState(false);
@@ -34,66 +39,84 @@ export default function AdminArticles() {
     title: '',
     excerpt: '',
     content: '',
-    imageUrl: '',
+    imageUrl: '', source: '', sourceUrl: '',
     category: 'tech' as Category,
     state: 'national' as State,
     isPremium: false,
     isBreaking: false,
   });
 
-  const filtered = articles.filter(a => {
-    const matchesSearch = !search || a.title.toLowerCase().includes(search.toLowerCase());
-    const matchesCat = categoryFilter === 'all' || a.category === categoryFilter;
-    return matchesSearch && matchesCat;
+  const filters = new URLSearchParams({ page: String(page), search });
+  if (categoryFilter !== 'all') filters.set('category', categoryFilter);
+  const query = useQuery({
+    queryKey: ['admin-articles', user?.id, filters.toString()],
+    queryFn: () => api.get<{ articles: NewsRow[]; pagination: Pagination }>(`/admin/articles?${filters}`, token),
+    enabled: Boolean(token) && isAdmin,
   });
+  const filtered = query.data?.articles.map(toArticle) ?? [];
 
   const setFormField = (key: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) =>
     setForm(prev => ({ ...prev, [key]: e.target.value }));
 
   const openCreate = () => {
-    setForm({ title: '', excerpt: '', content: '', imageUrl: '', category: 'tech', state: 'national', isPremium: false, isBreaking: false });
+    setForm({ title: '', excerpt: '', content: '', imageUrl: '', source: '', sourceUrl: '', category: 'tech', state: 'national', isPremium: false, isBreaking: false });
     setCreateOpen(true);
   };
 
-  const openEdit = (article: Article) => {
-    setEditArticle(article);
-    setForm({
-      title: article.title,
-      excerpt: article.excerpt,
-      content: article.content,
-      imageUrl: article.imageUrl,
-      category: article.category,
-      state: article.state,
-      isPremium: article.isPremium,
-      isBreaking: article.isBreaking,
-    });
-  };
-
-  const handleSave = () => {
-    if (!form.title.trim()) return;
-
-    if (editArticle) {
-      setArticles(prev => prev.map(a => a.id === editArticle.id ? { ...a, ...form } : a));
-      setEditArticle(null);
-      toast({ title: 'Article updated', description: 'Changes have been saved.' });
-    } else {
-      const newArticle: Article = {
-        id: String(Date.now()),
-        slug: form.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-' + Date.now(),
-        viewCount: 0,
-        publishedAt: new Date().toISOString(),
-        authorName: 'Admin',
-        ...form,
-      };
-      setArticles(prev => [newArticle, ...prev]);
-      setCreateOpen(false);
-      toast({ title: 'Article created', description: 'New article has been published.' });
+  const openEdit = async (listed: Article) => {
+    try {
+      const response = await api.get<{ article: NewsRow }>(`/admin/articles/${listed.id}`, token);
+      const article = toArticle(response.article);
+      setEditArticle(article);
+      setForm({
+        title: article.title, excerpt: article.excerpt, content: article.content, imageUrl: article.imageUrl,
+        category: article.category, state: article.state, isPremium: article.isPremium, isBreaking: article.isBreaking,
+        source: article.source || '', sourceUrl: article.sourceUrl || '',
+      });
+    } catch (error) {
+      toast({ title: 'Could not open article', description: error.message, variant: 'destructive' });
     }
   };
 
-  const handleDelete = (id: string) => {
-    setArticles(prev => prev.filter(a => a.id !== id));
-    toast({ title: 'Article deleted', description: 'The article has been removed.' });
+  const handleSave = async () => {
+    if (!form.title.trim() || busy) return;
+    setBusy(true);
+    const body = {
+      title: form.title, content: form.content, excerpt: form.excerpt, image_url: form.imageUrl,
+      source: form.source, source_url: form.sourceUrl, category: form.category, state: form.state,
+      is_premium: form.isPremium, is_breaking: form.isBreaking,
+    };
+    try {
+      if (editArticle) await api.put(`/admin/articles/${editArticle.id}`, body, token);
+      else await api.post('/admin/articles', body, token);
+      closeDialog();
+      await query.refetch();
+      toast({ title: editArticle ? 'Article updated' : 'Article published' });
+    } catch (error) {
+      toast({ title: 'Article could not be saved', description: error.message, variant: 'destructive' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    if (!window.confirm('Remove this article from publication?')) return;
+    try {
+      await api.delete(`/admin/articles/${id}`, token);
+      await query.refetch();
+      toast({ title: 'Article removed' });
+    } catch (error) {
+      toast({ title: 'Could not remove article', description: error.message, variant: 'destructive' });
+    }
+  };
+
+  const changePick = async (article: Article) => {
+    try {
+      await api.put(`/admin/articles/${article.id}/editors-pick`, { selected: !article.isEditorsPick }, token);
+      await query.refetch();
+    } catch (error) {
+      toast({ title: 'Could not update editor’s picks', description: error.message, variant: 'destructive' });
+    }
   };
 
   const isOpen = createOpen || !!editArticle;
@@ -109,18 +132,18 @@ export default function AdminArticles() {
             <Input
               placeholder="Search articles..."
               value={search}
-              onChange={e => setSearch(e.target.value)}
+              onChange={e => { setSearch(e.target.value); setPage(1); }}
               className="pl-9 h-9"
             />
           </div>
-          <Select value={categoryFilter} onValueChange={v => setCategoryFilter(v as Category | 'all')}>
+          <Select value={categoryFilter} onValueChange={v => { setCategoryFilter(v as Category | 'all'); setPage(1); }}>
             <SelectTrigger className="w-40 h-9">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All Categories</SelectItem>
-              {(['politics', 'tech', 'sports', 'business', 'entertainment'] as Category[]).map(c => (
-                <SelectItem key={c} value={c} className="capitalize">{c}</SelectItem>
+              {(Object.keys(categories) as Category[]).map(c => (
+                <SelectItem key={c} value={c} className="capitalize">{categories[c]}</SelectItem>
               ))}
             </SelectContent>
           </Select>
@@ -129,7 +152,12 @@ export default function AdminArticles() {
           </Button>
         </div>
 
-        <p className="text-sm text-muted-foreground">{filtered.length} articles</p>
+        {query.isError ? <p role="alert">Articles could not load. <button className="underline" onClick={() => void query.refetch()}>Retry</button></p>
+          : <p className="text-sm text-muted-foreground">{query.isPending ? 'Loading articles…' : `${query.data.pagination.total} articles`}</p>}
+        {(page > 1 || page < (query.data?.pagination.totalPages ?? 0)) && <div className="flex gap-2">
+          <Button variant="outline" disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</Button>
+          <Button variant="outline" disabled={page >= (query.data?.pagination.totalPages ?? 0)} onClick={() => setPage(page + 1)}>Next</Button>
+        </div>}
 
         {/* Table */}
         <div className="rounded-xl border bg-card overflow-hidden">
@@ -149,7 +177,7 @@ export default function AdminArticles() {
                   <tr key={article.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/50">
                     <td className="px-4 py-3">
                       <div className="flex items-start gap-3">
-                        <img src={article.imageUrl} alt="" className="w-10 h-8 rounded object-cover shrink-0" />
+                        {article.imageUrl && <img src={article.imageUrl} alt="" loading="lazy" className="w-10 h-8 rounded object-cover shrink-0" />}
                         <div className="min-w-0">
                           <p className="font-medium line-clamp-1">{article.title}</p>
                           <div className="flex items-center gap-1 mt-0.5">
@@ -170,10 +198,13 @@ export default function AdminArticles() {
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center justify-end gap-1">
-                        <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => openEdit(article)}>
+                        <Button size="icon" variant="ghost" className="h-7 w-7" aria-label="Edit article" onClick={() => void openEdit(article)}>
                           <Edit2 className="h-3.5 w-3.5" />
                         </Button>
-                        <Button size="icon" variant="ghost" className="h-7 w-7 text-red-600 hover:bg-red-50" onClick={() => handleDelete(article.id)}>
+                        <Button size="icon" variant="ghost" className="h-7 w-7" aria-label="Editor’s pick" aria-pressed={article.isEditorsPick} onClick={() => void changePick(article)}>
+                          <Star className={cn('h-3.5 w-3.5', article.isEditorsPick && 'fill-current')} />
+                        </Button>
+                        <Button size="icon" variant="ghost" aria-label="Remove article" className="h-7 w-7 text-red-600 hover:bg-red-50" onClick={() => handleDelete(article.id)}>
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>
                       </div>
@@ -203,12 +234,14 @@ export default function AdminArticles() {
             </div>
             <div>
               <Label>Content *</Label>
-              <Textarea value={form.content} onChange={setFormField('content')} placeholder="Full article content (HTML supported)" className="mt-1.5 h-32 resize-none" />
+              <Textarea value={form.content} onChange={setFormField('content')} placeholder="Plain-text editorial content" className="mt-1.5 h-32 resize-none" />
             </div>
             <div>
               <Label>Image URL</Label>
               <Input value={form.imageUrl} onChange={setFormField('imageUrl')} placeholder="https://..." className="mt-1.5" />
             </div>
+            <div><Label htmlFor="source">Publisher</Label><Input id="source" value={form.source} onChange={setFormField('source')} /></div>
+            <div><Label htmlFor="source-url">Original source URL</Label><Input id="source-url" type="url" value={form.sourceUrl} onChange={setFormField('sourceUrl')} /></div>
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label>Category</Label>
@@ -217,8 +250,8 @@ export default function AdminArticles() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {(['politics', 'tech', 'sports', 'business', 'entertainment'] as Category[]).map(c => (
-                      <SelectItem key={c} value={c} className="capitalize">{c}</SelectItem>
+                    {(Object.keys(categories) as Category[]).map(c => (
+                      <SelectItem key={c} value={c} className="capitalize">{categories[c]}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
@@ -250,7 +283,7 @@ export default function AdminArticles() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={closeDialog}>Cancel</Button>
-            <Button onClick={handleSave} className="bg-blue-600 hover:bg-blue-700" disabled={!form.title.trim()}>
+            <Button onClick={handleSave} className="bg-blue-600 hover:bg-blue-700" disabled={busy || !form.title.trim()}>
               {editArticle ? 'Save Changes' : 'Publish Article'}
             </Button>
           </DialogFooter>

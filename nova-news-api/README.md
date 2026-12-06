@@ -1,294 +1,68 @@
 # Nova News API
 
-Backend REST API for **Nova News** — a Nigerian subscription-based news platform. Built with Node.js, Express, and PostgreSQL.
+Express serves discovery, story timelines, account data and optional intelligence. PostgreSQL 16 is the durable store. Run `npm ci`, supply an ignored `.env`, apply `npm run migrate`, then use `npm run dev` or `npm start`. See the [root README](../README.md) for deployment and tests.
 
----
+## Configuration
 
-## Prerequisites
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL URI. Use trusted TLS in production and configure the database CA as required by your host. |
+| `JWT_SECRET`, `JWT_REFRESH_SECRET` | Distinct random signing keys. Use 32 random bytes or more each. |
+| `NODE_ENV`, `PORT` | Runtime mode and API port. Defaults to development behavior and port 5000. |
+| `FRONTEND_URL`, `PUBLIC_SITE_URL` | Frontend origin for CORS and account links, and the public origin used in canonical URLs and the sitemap. |
+| `FRONTEND_DIST_DIR` | Absolute path to the built Vite frontend when Express serves it. |
+| `TRUST_PROXY_HOPS` | Number of trusted reverse proxies in front of Express. Omit for direct access. |
+| `NEWS_GOOGLE_ENABLED`, `NEWS_DDG_ENABLED` | Set either to `false` to disable the adapter. Google News uses RSS search. DuckDuckGo uses its news results endpoint and may change upstream. |
+| `NEWS_DISCOVERY_QUERY` | Query for Nigeria headlines and the DuckDuckGo and Oxylabs adapters. Defaults to “Nigeria current affairs”. |
+| `NEWS_RSS_FEEDS_JSON` | Optional JSON list of feed objects with `id`, `url`, `category`, and optional `country` or `state`. Add feeds you are authorized to use. Direct RSS feeds are opt-in. |
+| `NEWS_EXTRACT_HOSTS` | Comma-separated exact publisher domains you have permission to access for metadata enrichment. Disabled by default. |
+| `NEWS_REFRESH_MINUTES` | Worker interval. Default 10, minimum 2. |
+| `NEWS_BREAKING_MIN_SOURCES` | Number of distinct credited publishers needed for a breaking story within six hours. Default 2, range 2–10. |
+| `OXYLABS_USERNAME`, `OXYLABS_PASSWORD` | Optional paid Web Scraper API credentials. Both are required to register the adapter. |
+| `OPENAI_API_KEY`, `NEWS_AI_MODEL` | Optional OpenAI credentials and Chat Completions model ID. Without them, summaries and Ask Nova use extractive source text. |
+| `SENDGRID_API_KEY`, `SENDGRID_FROM_EMAIL` | Optional password recovery email configuration. Configure a verified sender. |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_BRONZE`, `STRIPE_PRICE_SILVER`, `STRIPE_PRICE_GOLD` | Optional hosted Checkout and webhook configuration. Set these together and verify the Stripe test-mode flow before enabling subscriptions. |
+| `FLUTTERWAVE_SECRET_KEY` | Existing optional Flutterwave webhook configuration. |
 
-- Node.js 20+
-- PostgreSQL 16+
-- npm 9+
-- (Optional) Docker & Docker Compose for containerised setup
-- (Optional) Stripe account for payments
+Example feed configuration:
 
----
-
-## Quick Start
-
-### 1. Clone & Install
-
-```bash
-cd nova-news-api
-npm install
-```
-
-### 2. Environment Setup
-
-```bash
-cp .env.example .env
-```
-
-Edit `.env` and fill in your values:
-
-| Variable | Description |
-|---|---|
-| `DATABASE_URL` | PostgreSQL connection string |
-| `JWT_SECRET` | Secret for signing access tokens (min 32 chars) |
-| `JWT_REFRESH_SECRET` | Secret for signing refresh tokens (min 32 chars) |
-| `STRIPE_SECRET_KEY` | Stripe secret key (`sk_test_...`) |
-| `STRIPE_PUBLISHABLE_KEY` | Stripe publishable key (`pk_test_...`) |
-| `STRIPE_WEBHOOK_SECRET` | Stripe webhook endpoint secret (`whsec_...`) |
-| `FLUTTERWAVE_SECRET_KEY` | Flutterwave secret key |
-| `SENDGRID_API_KEY` | SendGrid API key |
-| `SENDGRID_FROM_EMAIL` | From email for transactional mail |
-| `FRONTEND_URL` | Your frontend URL (used for CORS & links) |
-| `NODE_ENV` | `development` or `production` |
-| `PORT` | API port (default: `5000`) |
-
-### 3. Database Setup
-
-Create the database, then run migrations:
-
-```bash
-# Create database (if it doesn't exist)
-createdb nova_news
-
-# Run all migrations
-npm run migrate
-
-# Seed sample data (50 articles, admin user, tier pricing)
-npm run seed
-```
-
-Seed creates an admin account:
-- **Email:** `admin@novanews.ng`
-- **Password:** `Admin@123456`
-
-### 4. Run the Server
-
-```bash
-# Development (auto-reload)
-npm run dev
-
-# Production
-npm start
-```
-
-The API will be available at `http://localhost:5000`.
-
----
-
-## Docker Setup
-
-```bash
-# Copy env file
-cp .env.example .env
-
-# Build and start all services (API + Postgres + Redis)
-docker-compose up --build
-
-# Run migrations inside the container
-docker-compose exec api npm run migrate
-docker-compose exec api npm run seed
-```
-
----
-
-## API Endpoint Reference
-
-### Health
-
-| Method | Path | Auth | Description |
-|---|---|---|---|
-| GET | `/health` | None | Server health check |
-
----
-
-### Authentication — `/api/auth`
-
-| Method | Path | Auth | Description |
-|---|---|---|---|
-| POST | `/api/auth/register` | None | Register new user |
-| POST | `/api/auth/login` | None | Login, returns access token + sets refresh cookie |
-| POST | `/api/auth/refresh-token` | Cookie | Refresh access token using httpOnly cookie |
-| POST | `/api/auth/forgot-password` | None | Request password reset link |
-| POST | `/api/auth/reset-password` | None | Reset password with token |
-| POST | `/api/auth/logout` | None | Clear refresh token cookie |
-
-**Rate limit:** 5 requests per 15 minutes on all `/api/auth` routes.
-
-#### Register body
 ```json
-{
-  "email": "user@example.com",
-  "password": "Secret@123",
-  "first_name": "Amara",
-  "last_name": "Okafor",
-  "phone": "+2348012345678",
-  "referral_code": "ABCD1234"
-}
+[
+  {"id":"bbc-africa","url":"https://feeds.bbci.co.uk/news/world/africa/rss.xml","category":"africa"}
+]
 ```
 
-Password requirements: min 8 chars, 1 uppercase, 1 number, 1 special character.
+Only configure trusted HTTPS feeds and authorized extraction hosts. The collector refuses off-list and redirecting requests, checks opted-in publisher robots rules conservatively, extracts a short plain-text description and image metadata, and retains original attribution. It does not crawl or store full external articles. The Google News RSS adapter credits the named publisher and retains a Google News discovery link when RSS does not provide the publisher article URL.
 
----
+## Discovery and intelligence
 
-### Users — `/api/users` (all require Bearer token)
+| Method and path | Result |
+| --- | --- |
+| `GET /health` | API process health. |
+| `GET /api/news/feed` | Story-deduplicated page. Modes are `latest`, `top`, `trending`, `breaking`, and `editors`. Filters include `q`, `category`, `country` (ISO alpha-2), `state`, `source`, `topic`, `from`, `to`, `page`, and `limit`. Dates use YYYY-MM-DD. |
+| `GET /api/news/topics` | Recent topics and publisher and country filters. |
+| `GET /api/news/status` | Per-provider attempt, success, and health timestamps. |
+| `GET /api/news/stories/:id` | Publisher coverage, source excerpts, timeline, and related articles. |
+| `POST /api/news/ask` | Accepts `{ "question": "..." }`. Returns attributed excerpts and an evidence notice. |
+| `POST /api/news/summary/:slug` | Short extractive summary of public editorial text or an external publisher excerpt. |
+| `GET /api/articles/:slug` | Article detail and takeaways. Authenticated reads are recorded in reading history. |
+| `GET /sitemap.xml` | Public attributed article URLs. |
 
-| Method | Path | Description |
-|---|---|---|
-| GET | `/api/users/profile` | Get current user profile |
-| PUT | `/api/users/profile` | Update first_name, last_name, profile_image_url, phone |
-| GET | `/api/users/subscription` | Get subscription details |
-| GET | `/api/users/referral-link` | Get referral link and stats |
-| GET | `/api/users/referrals` | List referred users with commissions |
-| POST | `/api/users/change-password` | Change password |
-| GET | `/api/users/bookmarks` | Get bookmarked articles (paginated) |
-| POST | `/api/users/bookmarks/:articleId` | Toggle bookmark on/off |
-| DELETE | `/api/users/bookmarks/:articleId` | Remove bookmark |
-| GET | `/api/users/reading-history` | Get reading history (paginated) |
+The model, when configured, can select indexed excerpts from the retrieved evidence. The server validates the selected indices and returns source text and references. When the provider fails, the API uses local extraction. It does not present publisher claims as independently verified facts.
 
----
+## Accounts and administration
 
-### Articles — `/api/articles`
+- `POST /api/auth/register`, `login`, `refresh-token`, `logout`, `forgot-password`, and `reset-password` manage accounts and sessions. The refresh cookie is HTTP-only and revoked server-side on logout. Password changes revoke refresh sessions.
+- `/api/users/profile`, `subscription`, `referral-link`, `referrals`, `bookmarks`, `bookmark-ids`, and `reading-history` require a Bearer token. Save an article idempotently using `POST /api/articles/:id/save` or remove it with `DELETE /api/users/bookmarks/:id`.
+- `GET/PUT /api/news-account/preferences`, `GET /api/news-account/recommendations`, `GET /api/news-account/alerts`, and `POST /api/news-account/alerts/read` are scoped to the authenticated user. There is one in-app notification per user and developing story. There is no external push delivery.
+- `/api/admin/articles`, `/api/admin/users`, and `/api/admin/analytics/*` require an admin account. `PUT /api/admin/articles/:id/editors-pick` accepts `{ "selected": true }`.
+- `GET /api/subscriptions/tiers` exposes plan availability. `POST /api/subscriptions/checkout` and `/upgrade` create hosted Stripe Checkout sessions when configured. `POST /api/subscriptions/cancel` cancels, and `GET /api/subscriptions/invoices` reads payment history.
 
-| Method | Path | Auth | Description |
-|---|---|---|---|
-| GET | `/api/articles/feed` | Optional | Paginated feed. Free users: non-premium only |
-| GET | `/api/articles/trending` | Optional | Top articles by view count |
-| GET | `/api/articles/by-state/:state` | Optional | Articles filtered by state |
-| GET | `/api/articles/search` | Optional | Full-text search |
-| GET | `/api/articles/:slug` | Optional | Get article (premium truncated for free users) |
-| POST | `/api/articles/:id/save` | Required | Bookmark article |
+## Operations and troubleshooting
 
-**Valid states:** `lagos`, `kano`, `abuja`, `rivers`, `national`
-**Valid categories:** `politics`, `tech`, `sports`, `business`, `entertainment`
-
-#### Feed query params
-- `page` (default: 1)
-- `limit` (default: 20, max: 50)
-- `category`
-- `state`
-
-#### Search query params
-- `q` — search query (required, min 2 chars)
-- `category`
-- `date_from` — ISO 8601 date
-- `date_to` — ISO 8601 date
-- `page`, `limit`
-
----
-
-### Subscriptions — `/api/subscriptions`
-
-| Method | Path | Auth | Description |
-|---|---|---|---|
-| GET | `/api/subscriptions/tiers` | None | List all subscription tiers with pricing |
-| POST | `/api/subscriptions/checkout` | Required | Create Stripe Checkout session |
-| POST | `/api/subscriptions/upgrade` | Required | Upgrade/change subscription tier |
-| POST | `/api/subscriptions/cancel` | Required | Cancel subscription |
-| GET | `/api/subscriptions/invoices` | Required | Payment history |
-
-#### Tiers & Pricing (NGN/month)
-
-| Tier | Price |
-|---|---|
-| Free | ₦0 |
-| Bronze | ₦299 |
-| Silver | ₦699 |
-| Gold | ₦1,499 |
-
----
-
-### Admin — `/api/admin` (requires admin role)
-
-| Method | Path | Description |
-|---|---|---|
-| POST | `/api/admin/articles` | Create article |
-| GET | `/api/admin/articles` | List all articles (with filters) |
-| PUT | `/api/admin/articles/:id` | Update article |
-| DELETE | `/api/admin/articles/:id` | Soft delete article |
-| GET | `/api/admin/analytics/users` | User analytics |
-| GET | `/api/admin/analytics/revenue` | Revenue analytics (MRR, ARR, ARPU) |
-| GET | `/api/admin/users` | List users with filters |
-| PUT | `/api/admin/users/:id/tier` | Manually change user tier |
-
----
-
-### Webhooks — `/webhooks`
-
-| Method | Path | Description |
-|---|---|---|
-| POST | `/webhooks/stripe/events` | Stripe webhook endpoint |
-| POST | `/webhooks/flutterwave/events` | Flutterwave webhook endpoint |
-
-Configure your Stripe webhook to point to `https://your-domain.com/webhooks/stripe/events` and listen for:
-- `customer.subscription.created`
-- `customer.subscription.updated`
-- `customer.subscription.deleted`
-- `invoice.payment_succeeded`
-- `invoice.payment_failed`
-
----
-
-## Response Formats
-
-### Success
-```json
-{
-  "message": "Operation successful.",
-  "data": {}
-}
-```
-
-### Error
-```json
-{
-  "error": "Human-readable error message."
-}
-```
-
-### Paginated list
-```json
-{
-  "items": [],
-  "pagination": {
-    "page": 1,
-    "limit": 20,
-    "total": 150,
-    "totalPages": 8
-  }
-}
-```
-
----
-
-## Database Schema
-
-Key tables:
-
-- **users** — accounts, tiers, referrals, subscription status
-- **subscriptions** — subscription records linked to users
-- **tier_pricing** — plan definitions and prices
-- **articles** — news content with category/state/premium flags
-- **bookmarks** — user-article saves
-- **reading_history** — article read events
-- **referrals** — referral tracking and commissions
-- **payments** — payment records from Stripe/Flutterwave
-
----
-
-## Security Features
-
-- Helmet.js HTTP security headers
-- CORS restricted to configured `FRONTEND_URL`
-- JWT access tokens (15 min expiry) + httpOnly refresh tokens (7 days)
-- Global rate limiting: 100 req/min per IP
-- Login rate limiting: 5 attempts per 15 min (lockout on failure)
-- bcrypt password hashing (12 rounds)
-- Stripe webhook signature verification
-- Flutterwave HMAC-SHA256 signature verification
-- SQL injection prevention via parameterised queries
-- Soft deletes for users and articles
-- No internal error details exposed to clients
+- An empty newsroom usually means collection has not completed. Run `npm run news:collect` and check the structured per-provider logs, `/api/news/status`, and deployment outbound access. Neither the UI nor the API pulls providers synchronously.
+- An unhealthy provider leaves previously collected PostgreSQL rows available. When all sources fail, the homepage reports the outage. HTTP caches can also serve public responses during temporary API errors.
+- If an RSS or discovery source changes its format, capture a permitted sample, update that adapter's contract tests, and leave unrelated adapters running. Timeouts and bounded retries isolate slow sources.
+- If discovery receives 500 responses after deploy, confirm `npm run migrate` has applied every migration before restarting the API and worker.
+- If refresh cookies are missing, verify HTTPS and the same-origin deployment. With an older cookie, sign in again to create a revocable session.
+- If email, AI, or checkout is unavailable, verify that the specific service's credentials and egress are configured without echoing the values. The unconfigured service does not block core news reading.
